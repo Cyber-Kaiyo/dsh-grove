@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use Grove in your work, please cite this software."
+title: "Grove: Knowledge snapshots and branching conversations for DeepSeek Harness"
+type: software
+authors:
+  - name: Cyber-Kaiyo
+    website: https://github.com/Cyber-Kaiyo
+repository-code: https://github.com/Cyber-Kaiyo/dsh-grove
+url: https://github.com/Cyber-Kaiyo/dsh-grove
+version: 0.1.0
+date-released: '2026-12-17'
+license: MIT

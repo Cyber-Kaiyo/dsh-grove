@@ -1,0 +1,75 @@
+{
+  "name": "dsh-grove",
+  "version": "0.1.0",
+  "description": "Grove · 为 DeepSeek Harness 保存知识快照、分支对话与复用 Skill",
+  "type": "module",
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": ">=0.3.0-rc.3 <0.4.0-0"
+  },
+  "main": "dist/index.mjs",
+  "icon": "./icon.png",
+  "files": [
+    "dist",
+    "icon.png",
+    "locale",
+    "cordis.patch.yml",
+    "NOTICE.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": "./dist/index.mjs",
+    "./client": "./dist/client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "tsc --noEmit && node scripts/build.mjs",
+    "test": "node --test tests/*.test.ts",
+    "e2e": "node tests/browser.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "esbuild": "^0.27.0",
+    "typescript": "~5.9.3",
+    "playwright-core": "^1.55.0",
+    "yaml": "^2.8.1",
+    "lucide-react": "^0.560.0",
+    "react": "^19.0.0",
+    "prettier": "^3.6.2"
+  },
+  "license": "MIT",
+  "author": "Cyber-Kaiyo",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Cyber-Kaiyo/dsh-grove.git"
+  },
+  "homepage": "https://github.com/Cyber-Kaiyo/dsh-grove#readme",
+  "bugs": {
+    "url": "https://github.com/Cyber-Kaiyo/dsh-grove/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "dsh-plugins",
+    "knowledge-graph",
+    "agent-skills"
+  ]
+}

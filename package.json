@@ -1,0 +1,63 @@
+{
+  "name": "dsh-grove",
+  "version": "0.1.0",
+  "description": "Grove · 为 DeepSeek Harness 保存知识快照、分支对话与复用 Skill",
+  "type": "module",
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": ">=0.3.0-rc.3 <0.4.0-0"
+  },
+  "main": "plugin/dist/index.mjs",
+  "icon": "./plugin/icon.png",
+  "files": [
+    "plugin/dist",
+    "plugin/icon.png",
+    "plugin/locale",
+    "plugin/cordis.patch.yml",
+    "plugin/NOTICE.md",
+    "LICENSE",
+    "CITATION.cff",
+    "docs",
+    "example/SKILL.md"
+  ],
+  "exports": {
+    ".": "./plugin/dist/index.mjs",
+    "./client": "./plugin/dist/client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./plugin/cordis.patch.yml",
+    "./locale/*.json": "./plugin/locale/*.json",
+    "./plugin/cordis.patch.yml": "./plugin/cordis.patch.yml"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./plugin/cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  },
+  "license": "MIT",
+  "author": "Cyber-Kaiyo",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Cyber-Kaiyo/dsh-grove.git"
+  },
+  "homepage": "https://github.com/Cyber-Kaiyo/dsh-grove#readme",
+  "bugs": {
+    "url": "https://github.com/Cyber-Kaiyo/dsh-grove/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "dsh-plugins",
+    "knowledge-graph",
+    "agent-skills"
+  ]
+}
