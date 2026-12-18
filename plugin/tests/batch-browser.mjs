@@ -40,6 +40,48 @@ export async function exercise(p, query, home, live) {
       }
       throw Error('Session not found')
     }
+    if (process.env.GROVE_AGENT === '1') {
+      await card('演示').click()
+      await click('预览并开始对话')
+      await p
+        .getByPlaceholder(/继续提问/)
+        .fill(
+          '验证 Grove 只读接口。只调用 grove 工具两次：先用 {"action":"sessions"} 获取目录；再取 active=true 的会话 ID，用 {"action":"sessions","sessionIds":["替换为该ID"],"includeTools":false,"firstTurn":1,"lastTurn":1,"maxEvents":1} 读取当前会话。完成后只回复 GROVE_CATALOG_DONE，不需要复述任何材料。',
+        )
+      await click('发送并打开')
+      await root.waitFor({ state: 'hidden' })
+      await p.getByText('GROVE_CATALOG_DONE', { exact: true }).first().waitFor({ timeout: 90000 })
+      const id = query('export').nodes[0].runs[0].session
+      const rows = await findSession(id)
+      const calls = rows
+        .filter((e) => e.type === 'assistant/message')
+        .flatMap((e) => e.data.message.content)
+        .filter((c) => c.type === 'tool-call' && c.name === 'grove')
+      const results = calls.map((c) => {
+        const e = rows.find(
+          (e) => e.type === 'tool/result' && e.data.message.source.callId === c.id,
+        )
+        return JSON.parse(e.data.message.content[0].text)
+      })
+      const catalog = results.find((r) => r.workspace)
+      assert.ok(catalog?.workspace.id)
+      assert.equal(catalog.sessions.filter((s) => s.active).length, 1)
+      const current = catalog.sessions.find((s) => s.active)
+      assert.equal(current.id, id)
+      assert.equal(current.turns, 1)
+      assert.ok(current.lastPromptAt > 0)
+      const page = results.find((r) => r.sessions[0]?.parts)?.sessions[0]
+      const prompt = rows.find((e) => e.type === 'user/message' && e.data.source.kind === 'user')
+      assert.equal(page.returned, 1)
+      assert.equal(page.parts[0].role, 'user')
+      assert.equal(page.source.first, prompt.seq)
+      assert.equal(page.source.last, prompt.seq)
+      assert.equal(page.source.session, id)
+      console.log(
+        'Native grove tool: model selected active session, stored tool results match turn, prompt and page bounds',
+      )
+      return
+    }
     for (const [i, name] of names.entries()) {
       await card('演示').click()
       await click('预览并开始对话')
@@ -65,8 +107,9 @@ export async function exercise(p, query, home, live) {
       Promise.all(
         ids.map(
           async (id) =>
-            (await findSession(id)).filter((e) => ['user/message', 'assistant/message'].includes(e.type))
-              .length,
+            (await findSession(id)).filter((e) =>
+              ['user/message', 'assistant/message'].includes(e.type),
+            ).length,
         ),
       )
     const original = await lengths()
@@ -83,6 +126,11 @@ export async function exercise(p, query, home, live) {
     const material = await modal.locator('pre').innerText()
     assert.match(material, /camelCase/)
     assert.match(material, /金额/)
+    assert.equal(material.match(/#\d+ user\]/g)?.length, 2)
+    assert.doesNotMatch(
+      material,
+      /<system-reminder>|skill-catalog|runtime-context|The user changed the approval policy/,
+    )
     await click('独立会话生成草稿')
     await modal
       .locator('.gv-json')
@@ -95,6 +143,18 @@ export async function exercise(p, query, home, live) {
     assert.deepEqual(await lengths(), original)
     const sources = pending.nodes.flatMap((n) => n.sources)
     assert.equal(new Set(sources.map((s) => s.session)).size, 2)
+    for (const id of ids) {
+      const visible = (await findSession(id)).filter(
+        (e) =>
+          (e.type === 'user/message' && e.data.source?.kind === 'user') ||
+          (e.type === 'assistant/message' &&
+            e.data.message?.content?.some((b) => b.type === 'text' || b.type === 'tool-call')) ||
+          e.type === 'tool/result',
+      )
+      const source = sources.find((s) => s.session === id)
+      assert.equal(source.first, visible[0].seq)
+      assert.equal(source.last, visible.at(-1).seq)
+    }
     assert.ok(sources.some((s) => s.draft && !ids.includes(s.draft)))
     await click('校验并预览')
     await modal.locator('pre').waitFor()
@@ -128,8 +188,28 @@ export async function exercise(p, query, home, live) {
   assert.equal(query('export').nodes.length, 29)
   await click('导出整图')
   const [download] = await Promise.all([p.waitForEvent('download'), click('Markdown')])
-  assert.match(await readFile(await download.path(), 'utf8'), /模块 27/)
+  assert.match(
+    await readFile(await download.path(), 'utf8'),
+    /## 目录[\s\S]*模块 27[\s\S]*<details>/,
+  )
   await click('管理')
+  const originalGraph = query('export')
+  await click('补全分组和标签')
+  await modal.getByText('预览分组和标签').waitFor()
+  assert.equal(await modal.locator('.gv-suggestion').count(), 29)
+  await modal.locator('.gv-suggestion input').first().uncheck()
+  assert.deepEqual(query('export'), originalGraph)
+  await click('确认补全')
+  await modal.waitFor({ state: 'hidden' })
+  const filled = query('export')
+  assert.equal(filled.nodes.filter((n) => n.tags?.length).length, 28)
+  assert.deepEqual(filled.nodes[0], originalGraph.nodes[0])
+  assert.equal(filled.nodes[1].group, '公共')
+  await click('历史与撤销')
+  await modal.locator('input[type=radio]').first().check()
+  await click('恢复所选版本')
+  await modal.waitFor({ state: 'hidden' })
+  assert.deepEqual(query('export').nodes, originalGraph.nodes)
   await p.getByLabel('分组', { exact: true }).selectOption('公共')
   await click('全选可见')
   await p.getByLabel('批量标签').fill('已核验')
@@ -166,5 +246,7 @@ export async function exercise(p, query, home, live) {
   const after = query('export')
   assert.equal(after.nodes.find((n) => n.id === 'demo').text, 'CLI 新版本')
   assert.equal(after.nodes.at(-1).text, '未保存草稿')
-  console.log('28-node UI preview, Markdown, group/tag, subtree, cascade, undo and stale draft copy OK')
+  console.log(
+    '28-node UI preview, Markdown, group/tag, subtree, cascade, undo and stale draft copy OK',
+  )
 }

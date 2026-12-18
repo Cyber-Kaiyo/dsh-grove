@@ -24,7 +24,8 @@ import {
 } from './graph.ts'
 
 import { validateGraph } from './validation.ts'
-import { importGraph, exportGraph, checkCapacity, type ImportOptions } from './codec.ts'
+import { suggestMetadata, selectedNodes } from './metadata.ts'
+import { importGraph, exportGraph, checkCapacity, graphDiff, type ImportOptions } from './codec.ts'
 const runFile = promisify(execFile)
 async function fingerprint(root: string, path: string) {
   validPath(path)
@@ -47,7 +48,9 @@ export async function inspectGraph(
   graph: Graph,
   issues: State['issues'] = [],
 ): Promise<State> {
-  const head = await runFile('git', ['-C', ws.path, 'rev-parse', '--short', 'HEAD'], { timeout: 2500 })
+  const head = await runFile('git', ['-C', ws.path, 'rev-parse', '--short', 'HEAD'], {
+    timeout: 2500,
+  })
     .then((x) => x.stdout.trim())
     .catch(() => '')
   const changes: Record<string, string[]> = {}
@@ -93,7 +96,8 @@ async function writeNode(
     summary = field(input.summary, 8192)
   if (!title || /[\r\n]/.test(title) || (!text && kind !== 'task'))
     throw Error('请填写单行标题和节点内容')
-  if (!Array.isArray(input.paths) || input.paths.length > 100) throw Error('每个节点最多跟踪 100 个文件')
+  if (!Array.isArray(input.paths) || input.paths.length > 100)
+    throw Error('每个节点最多跟踪 100 个文件')
   const files = []
   if (input.paths.length) {
     const root = await realpath(ws.path)
@@ -155,7 +159,9 @@ export class Store {
       { rev: number; data: string } | undefined
   }
   revision(ws: Workspace) {
-    return Number(this.db.prepare('SELECT rev FROM grove_v1 WHERE project=?').get(ws.path)?.rev ?? 0)
+    return Number(
+      this.db.prepare('SELECT rev FROM grove_v1 WHERE project=?').get(ws.path)?.rev ?? 0,
+    )
   }
   read(ws: Workspace) {
     return this.readValidated(ws).graph
@@ -177,30 +183,116 @@ export class Store {
       return {
         graph: { rev: row.rev, nodes: [] },
         issues: [
-          { code: 'invalid_json', level: 'error', message: '原图无法解析。请下载原文或恢复历史备份。' },
+          {
+            code: 'invalid_json',
+            level: 'error',
+            message: '原图无法解析。请下载原文或恢复历史备份。',
+          },
         ],
       }
     }
   }
   history(ws: Workspace) {
     if (
-      !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='grove_history'").get()
+      !this.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='grove_history'")
+        .get()
     )
       return []
     return this.db
-      .prepare('SELECT id,rev,time,action FROM grove_history WHERE project=? ORDER BY id DESC LIMIT 30')
+      .prepare(
+        'SELECT id,rev,time,action FROM grove_history WHERE project=? ORDER BY id DESC LIMIT 30',
+      )
       .all(ws.path) as NonNullable<State['history']>
   }
   async state(ws: Workspace) {
     const { graph, issues } = this.readValidated(ws)
     const cap = checkCapacity(graph)
-    return { ...(await inspectGraph(ws, graph, issues)), history: this.history(ws), limits: cap.issues }
+    return {
+      ...(await inspectGraph(ws, graph, issues)),
+      history: this.history(ws),
+      limits: cap.issues,
+    }
+  }
+  project(ws: Workspace, nodeIds?: string[], summaryOnly = false) {
+    const { graph, issues } = this.readValidated(ws)
+    const selected = selectedNodes(graph, nodeIds)
+    const nodes = summaryOnly
+      ? selected.map(({ id, title, kind, version, parents, summary, group, tags }) => ({
+          id,
+          title,
+          kind,
+          version,
+          parents,
+          summary: summary.slice(0, 240),
+          group,
+          tags,
+          ...(summary.length > 240 ? { summaryTruncated: true } : {}),
+        }))
+      : selected
+    return { graph: { rev: graph.rev, nodes }, total: graph.nodes.length, issues }
+  }
+  migrate(ws: Workspace, options: BatchOptions & { nodeIds?: string[] }) {
+    const { graph, issues } = this.readValidated(ws)
+    if (issues.length) throw Error('请先修复原图再补全元数据')
+    if (options.rev !== undefined && options.rev !== graph.rev) throw Error(conflict)
+    const suggestions = suggestMetadata(graph, options.nodeIds)
+    const byId = new Map(suggestions.map((p) => [p.id, p]))
+    const next = {
+      ...graph,
+      nodes: graph.nodes.map((n) => (byId.has(n.id) ? { ...n, ...byId.get(n.id) } : n)),
+    }
+    const cap = checkCapacity({ ...next, rev: graph.rev + 1 })
+    if (cap.issues.length) throw Error(cap.issues[0].message)
+    const result = { rev: graph.rev, written: false, backup: 0, suggestions }
+    if (options.dryRun !== false) return result
+    if (options.rev === undefined) throw Error('补全元数据需要提供预览时的 rev')
+    if (!suggestions.length) return result
+    const saved = this.commit(ws, graph.rev, next, 'migrate')
+    return { ...result, written: true, rev: saved.graph.rev, backup: saved.backup }
+  }
+  private backupGraph(ws: Workspace, id?: number) {
+    if (!Number.isSafeInteger(id) || !id || id < 1) throw Error('请指定有效的 backup ID')
+    const raw = this.original(ws, id)
+    let value: unknown
+    try {
+      value = JSON.parse(raw)
+    } catch {
+      throw Error('此备份不是有效的 JSON，请下载原文后修复')
+    }
+    const restore = validateGraph(value)
+    if (restore.issues.length) throw Error('此备份包含损坏节点，请下载原文后修复')
+    return restore.graph
+  }
+  restore(ws: Workspace, options: BatchOptions & { backup?: number }) {
+    const { graph: base, issues } = this.readValidated(ws)
+    if (options.rev !== undefined && options.rev !== base.rev) throw Error(conflict)
+    const graph = this.backupGraph(ws, options.backup)
+    const cap = checkCapacity({ ...graph, rev: base.rev + 1 })
+    if (cap.issues.length) throw Error(cap.issues[0].message)
+    const result = {
+      ...graphDiff(base, graph),
+      rev: base.rev,
+      nodes: graph.nodes.length,
+      sourceBackup: options.backup,
+      sourceRev: graph.rev,
+      issues,
+      written: false,
+      backup: 0,
+    }
+    if (options.dryRun !== false) return result
+    if (options.rev === undefined) throw Error('恢复需要提供预览时的 rev')
+    if (!result.ids.length && !issues.length) return result
+    const saved = this.commit(ws, base.rev, graph, 'undo')
+    return { ...result, rev: saved.graph.rev, backup: saved.backup, written: true }
   }
   original(ws: Workspace, backup?: number) {
     const row =
       backup === undefined
         ? this.raw(ws)
-        : this.db.prepare('SELECT data FROM grove_history WHERE project=? AND id=?').get(ws.path, backup)
+        : this.db
+            .prepare('SELECT data FROM grove_history WHERE project=? AND id=?')
+            .get(ws.path, backup)
     if (!row) throw Error('未找到原图或备份')
     return String(row.data)
   }
@@ -228,7 +320,8 @@ export class Store {
         if (
           n.runs.some(
             (r) =>
-              !ws.sessionIds.includes(r.session) && !prev?.runs.some((old) => old.session === r.session),
+              !ws.sessionIds.includes(r.session) &&
+              !prev?.runs.some((old) => old.session === r.session),
           )
         ) {
           report.valid = false
@@ -245,7 +338,6 @@ export class Store {
       rev: base.rev,
       written: false,
       backup: 0,
-      ids: graph.nodes.map((n) => n.id),
     }
     if (!options.dryRun && options.rev === undefined) throw Error('正式导入需要提供预览时的 rev')
     if (!report.valid || options.dryRun || (!report.diff.length && !issues.length)) return result
@@ -268,9 +360,7 @@ export class Store {
           throw Error('没有可安全修复的节点，请用备份替换')
         break
       case 'undo': {
-        const restore = validateGraph(JSON.parse(this.original(ws, a.backup)))
-        if (restore.issues.length) throw Error('此备份包含损坏节点，请下载原文后修复')
-        graph = restore.graph
+        graph = this.backupGraph(ws, a.backup)
         break
       }
       case 'create':
@@ -300,7 +390,8 @@ export class Store {
         break
       }
       case 'move':
-        for (const [id, p] of Object.entries(a.positions)) Object.assign(getNode(graph, id), point(p))
+        for (const [id, p] of Object.entries(a.positions))
+          Object.assign(getNode(graph, id), point(p))
         break
       case 'run': {
         if (!ws.sessionIds.includes(a.session)) throw Error('该会话不属于当前工作区')
@@ -316,7 +407,12 @@ export class Store {
     }
     return this.commit(ws, rev, graph, a.type).graph
   }
-  private commit(ws: Workspace, rev: number, input: Graph, action: Action['type'] | 'import') {
+  private commit(
+    ws: Workspace,
+    rev: number,
+    input: Graph,
+    action: Action['type'] | 'import' | 'migrate',
+  ) {
     if (!Number.isSafeInteger(rev) || rev < 0 || rev >= Number.MAX_SAFE_INTEGER)
       throw Error('数据库版本号异常')
     const { graph, issues } = validateGraph({ ...input, rev: rev + 1 })

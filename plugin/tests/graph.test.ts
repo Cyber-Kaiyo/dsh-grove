@@ -13,7 +13,12 @@ function setup(t: { after(cb: () => void): void }) {
   const db = join(path, 'graph.sqlite'),
     store = new Store(db)
   const read = () => store.read(ws)
-  async function create(title: string, kind: Kind, parents: Node[] = [], values: Partial<Input> = {}) {
+  async function create(
+    title: string,
+    kind: Kind,
+    parents: Node[] = [],
+    values: Partial<Input> = {},
+  ) {
     const g = await store.change(ws, read().rev, {
       type: 'create',
       input: {
@@ -113,7 +118,7 @@ test('file evidence cannot leave the project, replies exclude tools and reasonin
       { type: 'tool/result', data, seq: 1 },
       { type: 'assistant/message', data, seq: 2 },
     ]),
-    [{ seq: 2, text: 'visible' }],
+    [{ seq: 2, turn: 1, text: 'visible' }],
   )
 })
 test('a saved result follows the task’s evidence without including the original command', async (t) => {
@@ -174,7 +179,11 @@ test('conversation extraction includes user, assistant and tool content', async 
   const { conversationParts } = await import('../src/sessions.ts')
   const parts = conversationParts(
     [
-      { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'read the project' }] } },
+      {
+        seq: 1,
+        type: 'user/message',
+        data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'read the project' }] },
+      },
       {
         seq: 2,
         type: 'assistant/message',

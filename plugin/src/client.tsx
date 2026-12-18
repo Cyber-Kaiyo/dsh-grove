@@ -41,13 +41,16 @@ import { Badge, Canvas } from './canvas.tsx'
 import { Editor, Modal, type Draft } from './editor.tsx'
 import { Transfer } from './transfer.tsx'
 import { Management, visibleGraph, emptyFilters } from './management.tsx'
+import type { Suggestion } from './metadata.ts'
 import css from './style.css'
 
 export const inject = ['slots', 'connection', 'sessions', 'uiWorkspace']
 export function apply(ctx: Client) {
   const api = bridge(ctx)
   ctx.slots.inject('main', () =>
-    ctx.slots.register({ name: 'main', key: 'grove', inject: () => ({}) }, () => <Grove api={api} />),
+    ctx.slots.register({ name: 'main', key: 'grove', inject: () => ({}) }, () => (
+      <Grove api={api} />
+    )),
   )
   ctx.slots.inject('conversation.view', () =>
     ctx.slots.register<{ origin: string }>(
@@ -95,7 +98,16 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
     [draft, edit] = useState<Draft>(),
     [request, ask] = useState(''),
     [panel, show] = useState<
-      'run' | 'export' | 'compare' | 'reuse' | 'repair' | 'history' | 'transfer' | 'download' | 'remove'
+      | 'run'
+      | 'export'
+      | 'compare'
+      | 'reuse'
+      | 'repair'
+      | 'history'
+      | 'transfer'
+      | 'download'
+      | 'remove'
+      | 'migrate'
     >(),
     [recenter, fit] = useState(0)
   const [incoming, setIncoming] = useState<string>(),
@@ -107,6 +119,8 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
     [cascade, setCascade] = useState(false),
     [restore, setRestore] = useState<number>()
   const [manage, setManage] = useState(false)
+  const [suggestions, propose] = useState<Suggestion[]>([])
+  const [accepted, accept] = useState<string[]>([])
   const input = useRef<HTMLInputElement>(null),
     graphInput = useRef<HTMLInputElement>(null),
     lock = useRef(false)
@@ -238,9 +252,11 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
     alertRev(undefined)
     if (['remove', 'batch', 'undo', 'repair'].includes(action.type)) {
       resetView()
-      if (!data.graph.nodes.some((v) => v.id === selected)) choose(data.graph.nodes.at(-1)?.id ?? '')
+      if (!data.graph.nodes.some((v) => v.id === selected))
+        choose(data.graph.nodes.at(-1)?.id ?? '')
     }
-    if (action.type === 'create' || action.type === 'delete') choose(data.graph.nodes.at(-1)?.id ?? '')
+    if (action.type === 'create' || action.type === 'delete')
+      choose(data.graph.nodes.at(-1)?.id ?? '')
     if (action.type === 'move' && Object.keys(action.positions).length > 1) fit((i) => i + 1)
   }
   const runChange = (action: Action) =>
@@ -325,6 +341,25 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
   function transfer(text?: string) {
     setIncoming(text)
     show('transfer')
+  }
+  function previewMetadata() {
+    void guarded(async () => {
+      const result = await api.migrate(project, graph.rev, marked.length ? marked : undefined)
+      if (!result.suggestions.length) return message('所选范围已有分组和标签，无需补全。')
+      propose(result.suggestions)
+      accept(result.suggestions.map((s) => s.id))
+      show('migrate')
+    })
+  }
+  function applyMetadata() {
+    void guarded(async () => {
+      const result = await api.migrate(project, graph.rev, accepted, false)
+      update(await api.read(project))
+      alertRev(undefined)
+      resetView()
+      show(undefined)
+      message(`已补全 ${result.suggestions.length} 个节点 · 备份 #${result.backup}`)
+    })
   }
   const importWholeGraph = (file: File) =>
     guarded(async () => {
@@ -472,6 +507,7 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
           reset={resetView}
           busy={busy}
           runAction={runChange}
+          migrate={previewMetadata}
           remove={() => {
             setCascade(false)
             show('remove')
@@ -543,7 +579,9 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
                         onClick={() => api.open(source.session)}
                       >
                         <span>
-                          {source.title || catalog.byId[source.session]?.displayTitle || source.session}
+                          {source.title ||
+                            catalog.byId[source.session]?.displayTitle ||
+                            source.session}
                         </span>
                         <ArrowUpRight />
                       </button>
@@ -621,7 +659,9 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
                   </b>
                   <small>{n.runs.length}</small>
                 </div>
-                {n.runs.length === 0 && <p className="gv-muted">从此节点开始对话后，可随时返回。</p>}
+                {n.runs.length === 0 && (
+                  <p className="gv-muted">从此节点开始对话后，可随时返回。</p>
+                )}
                 {n.runs.map((r) => (
                   <div className="gv-row gv-session" key={r.session}>
                     <button
@@ -817,11 +857,78 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
           {notice && <p className="gv-error">{notice}</p>}
         </Modal>
       )}
+      {panel === 'migrate' && (
+        <Modal title="预览分组和标签" close={close}>
+          <div className="gv-scroll">
+            <p>
+              根据第一条上游分支、标题和摘要生成建议。只补空字段，确认前可取消勾选。写入后可从历史撤销。
+            </p>
+            <div className="gv-row">
+              <button onClick={() => accept(suggestions.map((s) => s.id))}>全选</button>
+              <button onClick={() => accept([])}>清空</button>
+              <small>
+                已选 {accepted.length} / {suggestions.length} · 版本 {graph.rev}
+              </small>
+            </div>
+            {suggestions.map((s) => {
+              const node = graph.nodes.find((n) => n.id === s.id)!
+              return (
+                <label key={s.id} className="gv-row gv-suggestion">
+                  <input
+                    type="checkbox"
+                    disabled={busy}
+                    checked={accepted.includes(s.id)}
+                    onChange={(e) =>
+                      accept(
+                        e.target.checked
+                          ? [...accepted, s.id]
+                          : accepted.filter((id) => id !== s.id),
+                      )
+                    }
+                  />
+                  <span>
+                    <strong>{displayName(graph, node)}</strong>
+                    <small>
+                      {[s.group && `分组：${s.group}`, s.tags && `标签：${s.tags.join('、')}`]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </small>
+                  </span>
+                </label>
+              )
+            })}
+          </div>
+          <footer>
+            <button disabled={busy} onClick={close}>
+              取消
+            </button>
+            <button
+              className="primary"
+              disabled={busy || !accepted.length || external !== undefined}
+              onClick={applyMetadata}
+            >
+              确认补全
+            </button>
+          </footer>
+          {external !== undefined && (
+            <p className="gv-error">画布已更新，请关闭后载入最新版本再预览。</p>
+          )}
+          {notice && (
+            <p className="gv-error" role="alert">
+              {notice}
+            </p>
+          )}
+        </Modal>
+      )}
       {panel === 'remove' && (
         <Modal title="批量删除" close={close}>
           <div className="gv-scroll">
             <label className="gv-row">
-              <input type="checkbox" checked={cascade} onChange={(e) => setCascade(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={cascade}
+                onChange={(e) => setCascade(e.target.checked)}
+              />
               级联删除下游及关联的新版本（包括共享节点）
             </label>
             <p>将删除以下 {deleting.size} 个节点，保留 DSH 会话。可从历史撤销。</p>
@@ -892,6 +999,7 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
                       remove: '删除',
                       delete: '删除',
                       batch: '批量修改',
+                      migrate: '补全分组和标签',
                       move: '布局',
                       repair: '修复',
                       undo: '恢复',

@@ -14,13 +14,13 @@ Grove 是一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harne
 在 DSH 侧栏选择 **插件 → 添加插件 → 安装第三方插件**，将下面这行粘贴到「包名或地址」，点击 **安装**，然后选择 **立即启用**。
 
 ```text
-git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.3.0
+git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.4.0
 ```
 
 也可以在命令行安装到 Web 配置。
 
 ```sh
-dsh plugin --profile web add 'git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.3.0'
+dsh plugin --profile web add 'git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.4.0'
 dsh web
 ```
 
@@ -40,11 +40,11 @@ dsh web
 
 ## 批量整理项目
 
-- **批量提炼**：选择历史会话、轮次和消息范围，预览用户消息、助手回复和工具摘要。Grove 在新的 DSH 会话中生成草稿，审核后一次性导入。源会话只读。
-- **整图交换**：导入 [28 节点示例](./example/grove-28.json) 试试。支持 JSON 和 Markdown，默认按 ID 合并，先显示差异。每次写入前自动保留原图，最近 30 次可在「历史与撤销」查看。
-- **管理**：按分组、标签、类型、来源和日期筛选，支持多选、折叠子树与级联删除。检测到外部写入时可以载入最新或另存草稿。
+- **批量提炼**：按标题、日期和轮次选择历史会话与子代理，预览真实用户消息、助手回复和可选工具摘要。Grove 在独立会话生成草稿，审核后一次性导入。源会话只读。
+- **整图交换**：导入 [28 节点示例](./example/grove-28.json) 试试。支持 JSON 和带分层目录的 Markdown，默认按 ID 合并，先显示差异。最近 30 次写入可在「历史与撤销」恢复。
+- **管理**：旧图可在「管理 → 补全分组和标签」逐条预览建议。支持筛选、多选、折叠子树和级联删除。检测到外部写入时可以载入最新或另存草稿。
 
-DSH Agent 可以直接调用 `grove` 工具。试着说：「用 grove 校验当前图，预览将这些记录按模块合并后的变化，等我核对后再写入。」命令行和 Agent 共用同一套图校验与版本检查，均无需浏览器 Cookie。
+DSH Agent 可以直接调用 `grove` 工具。试着说：「用 grove 只读节点摘要，列出本工作区除当前会话外的历史和子代理，按模块预览哪些节点需要补充，等我核对后再写入。」命令行和 Agent 共用同一套图校验与版本检查，均无需浏览器 Cookie。
 
 ```sh
 # 在目标项目根目录执行。自定义 profile 可指定 DSH_PROFILE_DIR。

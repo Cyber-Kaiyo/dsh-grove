@@ -1,23 +1,33 @@
-import { transcript, type Selection } from './sessions.ts'
+import { transcript, type ConversationPart, type Selection } from './sessions.ts'
 import type { Bridge } from './bridge.ts'
 import type { Source } from './graph.ts'
 
 export function splitHistory(inputs: Selection[], budget = 48000) {
+  if (!Number.isSafeInteger(budget) || budget <= 512) throw Error('分批预算过小')
   const groups: Selection[][] = []
   let batch: Selection[] = [],
     used = 0
   for (const input of inputs) {
+    let current: Selection | undefined
     for (const part of input.parts) {
-      for (let i = 0; i < part.text.length; i += budget - 512) {
-        const text = part.text.slice(i, i + budget - 512),
-          cost = text.length + 100
-        if (used + cost > budget && batch.length) {
+      // Keep tool-only messages and emit tools once, even if the reply spans batches.
+      const { tools, ...message } = part
+      const pieces: ConversationPart[] = []
+      const size = budget - 400
+      for (let i = 0; i < part.text.length; i += size)
+        pieces.push({ ...message, text: part.text.slice(i, i + size) })
+      if (tools?.length) pieces.push({ ...message, text: '', tools })
+      for (const piece of pieces) {
+        const cost = piece.text.length + (piece.tools?.join('、').length ?? 0) + 80
+        const header = (input.source.title ?? input.source.session).length + 24
+        if (used + cost + (current ? 0 : header) > budget && batch.length) {
           groups.push(batch)
           batch = []
+          current = undefined
           used = 0
         }
-        let current = batch.at(-1)
-        if (!current || current.source.session !== input.source.session) {
+        if (!current) {
+          used += header
           current = {
             source: {
               ...input.source,
@@ -30,7 +40,7 @@ export function splitHistory(inputs: Selection[], budget = 48000) {
           }
           batch.push(current)
         }
-        current.parts.push({ ...part, text })
+        current.parts.push(piece)
         current.source.last = part.seq
         current.source.lastTurn = part.turn
         used += cost
@@ -115,7 +125,8 @@ export function draftNodes(
       if (!ids.has(id)) throw Error(`无效的上游 ${id}`)
       return ids.get(id)!
     })
-    const refs: number[] = Array.isArray(n.refs) && n.refs.length ? n.refs : batch.map((_, i) => i + 1)
+    const refs: number[] =
+      Array.isArray(n.refs) && n.refs.length ? n.refs : batch.map((_, i) => i + 1)
     const sources = refs.map((ref) => {
       if (!Number.isInteger(ref) || !batch[ref - 1]) throw Error('材料序号无效')
       used.add(ref)

@@ -6,15 +6,17 @@ import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { Store, inspectGraph } from '../src/store.ts'
 import { collect, layout, type Graph } from '../src/graph.ts'
-import { importGraph, exportGraph } from '../src/codec.ts'
-import { selectParts, visibleReplies, type EventRow } from '../src/sessions.ts'
-import { draftNodes, splitHistory } from '../src/drafts.ts'
+import { importGraph, exportGraph, validateSerialized } from '../src/codec.ts'
+import { conversationParts, selectParts, visibleReplies, type EventRow } from '../src/sessions.ts'
+import { draftNodes, sourceText, splitHistory } from '../src/drafts.ts'
 import { makeTool, handle, type Host } from '../src/index.ts'
 const ws = { id: 'example', path: '/tmp/p', sessionIds: ['a', 'b'], title: 'Demo' }
 const doc = (nodes: unknown[]) => JSON.stringify({ nodes })
 const row = (id: string, parents: string[] = []) => ({ id, title: '重复标题', text: id, parents })
 const batch = doc(
-  Array.from({ length: 28 }, (_, i) => row(`item-${i}`, i ? [`item-${Math.floor((i - 1) / 2)}`] : [])),
+  Array.from({ length: 28 }, (_, i) =>
+    row(`item-${i}`, i ? [`item-${Math.floor((i - 1) / 2)}`] : []),
+  ),
 )
 function setup(t: { after: (fn: () => void) => void }) {
   const folder = mkdtempSync(join(tmpdir(), 'grove-batch-')),
@@ -155,6 +157,14 @@ test('CLI uses WAL state and the same validation/diff; dry-run does not initiali
   assert.deepEqual(result.diff, dry.diff)
   assert.equal(JSON.parse(store.original(ws, result.backup)).nodes[0].id, 'keep')
   assert.equal(importGraph(cli(['export', '--format', 'markdown'])).graph.nodes.length, 29)
+  const suggestions = JSON.parse(cli(['migrate', '--dry-run']))
+  assert.equal(suggestions.suggestions.length, 29)
+  const migrated = JSON.parse(cli(['migrate', '--rev', String(suggestions.rev)]))
+  const backup = String(migrated.backup)
+  assert.equal(JSON.parse(cli(['restore', '--backup', backup, '--dry-run'])).replaced, 29)
+  assert.equal(store.revision(ws), migrated.rev)
+  cli(['restore', '--backup', backup, '--rev', String(migrated.rev)])
+  assert.equal(store.read(ws).nodes[0].group, undefined)
 })
 test('36 turns with sparse replies: ranges, summaries, chunking and draft lineage preserve user messages only where selected', () => {
   const events: EventRow[] = []
@@ -164,7 +174,7 @@ test('36 turns with sparse replies: ranges, summaries, chunking and draft lineag
       {
         seq: i * 10 + 1,
         type: 'user/message',
-        data: { content: [{ type: 'text', text: `question_${i}` }] },
+        data: { source: { kind: 'user' }, content: [{ type: 'text', text: `question_${i}` }] },
       },
     )
     if (i % 3 === 0)
@@ -186,7 +196,13 @@ test('36 turns with sparse replies: ranges, summaries, chunking and draft lineag
       data: { message: { content: [{ type: 'text', text: 'x'.repeat(600) }] } },
     })
   }
-  const input = selectParts(events, { session: 'a', firstTurn: 3, lastTurn: 17, first: 31, last: 173 })
+  const input = selectParts(events, {
+    session: 'a',
+    firstTurn: 3,
+    lastTurn: 17,
+    first: 31,
+    last: 173,
+  })
   assert.equal(input.parts.filter((p) => p.role === 'user').length, 15)
   assert.ok(input.parts.every((p) => p.text.length < 310))
   assert.doesNotMatch(JSON.stringify(input), /hidden/)
@@ -258,20 +274,315 @@ test('only registered parent-child pairs are labelled and emitted as draft sourc
   const host = {
     sessions: {
       get: () => ({
-        readEvents: async () => [
-          { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'WP1' }] } },
-        ],
+        readEvents: async () => [user(1, 'user', 'WP1')],
       }),
     },
   } as unknown as Host
   const catalog = await handle(host, store, project, 'sessions', {})
   assert.ok('children' in catalog)
-  assert.deepEqual(catalog.children, { b: 'a' })
+  assert.deepEqual(catalog.children, [{ id: 'b', parent: 'a' }])
   const response = await handle(host, store, project, 'sessions', { ranges: [{ session: 'b' }] })
   assert.ok('sessions' in response && response.sessions)
+  assert.ok('source' in response.sessions[0])
   assert.equal(response.sessions[0].source.parent, 'a')
   await assert.rejects(
     handle(host, store, project, 'sessions', { ranges: [{ session: 'elsewhere' }] }),
     /工作区/,
+  )
+})
+
+const user = (seq: number, kind: string | undefined, text: string): EventRow => ({
+  seq,
+  time: seq * 100,
+  type: 'user/message',
+  data: { source: kind ? { kind } : undefined, content: [{ type: 'text', text }] },
+})
+const injected = [
+  user(8, 'user', '项目约定'),
+  user(9, 'runtime-context', '<system-reminder>'),
+  user(10, 'skill-catalog', '目录'.repeat(25000)),
+  user(11, 'time-context', 'timestamp'),
+  user(59, 'user-approval', 'policy'),
+  user(60, undefined, 'unknown'),
+  user(61, 'future-kind', 'future'),
+]
+test('injections never become user text or spend fallback turns, page slots or draft budget', () => {
+  const rows = [...injected, user(752, 'user', '下一轮')]
+  const first = selectParts(rows, { session: 's', firstTurn: 1, lastTurn: 1 }, false)
+  assert.deepEqual(
+    first.parts.map((p) => p.seq),
+    [8],
+  )
+  assert.deepEqual(
+    conversationParts(rows).map((p) => p.turn),
+    [1, 2],
+  )
+  assert.equal(splitHistory([selectParts(rows, { session: 's' })]).length, 1)
+  assert.throws(() => selectParts(injected.slice(1), { session: 's' }), /没有可提炼/)
+})
+
+const reply = (seq: number, text: string, name?: string): EventRow => ({
+  type: 'assistant/message',
+  seq,
+  time: seq * 100,
+  data: {
+    message: {
+      content: [
+        { type: 'text', text },
+        { type: 'reasoning', text: 'hidden' },
+        ...(name
+          ? [{ type: 'tool-call', id: 'tool1', toolName: name, args: { secret: 'omit' } }]
+          : []),
+      ],
+    },
+  },
+})
+function agentCall(host: Host, store: Store, id = 'a') {
+  const tool = makeTool(host, store)
+  return async (args: object) =>
+    JSON.parse(
+      String(
+        await tool.execute(args, {
+          agent: { session: { header: { cwd: ws.path, id } } },
+          signal: new AbortController().signal,
+        } as never),
+      ),
+    )
+}
+test('Agent returns exact visible page bounds, continuation and tool metadata, UI keeps complete history', async (t) => {
+  const { store } = setup(t)
+  const rows = [
+    { type: 'turn/start', seq: 7, data: { turn: 1 } },
+    ...injected,
+    reply(62, '结果', 'bash'),
+    reply(63, '', 'read'),
+    {
+      seq: 64,
+      type: 'tool/result',
+      data: { message: { source: { callId: 'tool1' }, content: [{ type: 'text', text: 'done' }] } },
+    },
+    reply(65, '继续'),
+    reply(70, '检查'),
+    reply(83, '完成'),
+    reply(752, '最后一段'),
+    { type: 'turn/start', seq: 753, data: { turn: 2 } },
+    ...Array.from({ length: 26 }, (_, i) => reply(754 + i, `more ${i}`)),
+  ]
+  const host = {
+    workspaceRegistry: { list: () => [ws] },
+    sessions: { get: () => ({ readEvents: async () => rows }) },
+  } as unknown as Host
+  const run = agentCall(host, store)
+  const args = { action: 'sessions', sessionIds: ['a'], includeTools: false }
+  const page = (await run({ ...args, firstTurn: 1, lastTurn: 1, maxEvents: 5 })).sessions[0]
+  assert.deepEqual(
+    page.parts.map((p: EventRow) => p.seq),
+    [8, 62, 65, 70, 83],
+  )
+  assert.deepEqual(page.source, { session: 'a', first: 8, last: 83, firstTurn: 1, lastTurn: 1 })
+  assert.deepEqual([page.total, page.returned, page.truncated, page.nextSeq], [6, 5, true, 752])
+  const rest = (await run({ ...args, first: page.nextSeq, lastTurn: 1 })).sessions[0]
+  assert.deepEqual([rest.source.first, rest.source.last, rest.truncated], [752, 752, false])
+  assert.equal((await run(args)).sessions[0].returned, 20)
+  const crossing = (await run({ ...args, maxEvents: 6 })).sessions[0]
+  assert.deepEqual(
+    [crossing.source.lastTurn, crossing.source.last, crossing.nextSeq],
+    [1, 752, 754],
+  )
+  await assert.rejects(run({ ...args, maxEvents: 0 }), /maxEvents/)
+  const selected = selectParts(rows, { session: 'a' })
+  assert.ok(selected.returned > 20)
+  assert.equal(selected.parts[1].text, '结果')
+  assert.deepEqual(selected.parts[1].tools, ['bash'])
+  assert.equal(selected.parts[2].text, '')
+  assert.match(selected.parts[3].text, /read · 完成/)
+  const chunks = splitHistory([selected], 1200)
+  const text = chunks.map(sourceText).join('\n')
+  assert.match(text, /#63 tools\] read/)
+  assert.doesNotMatch(text, /policy|目录|hidden|omit|timestamp|system-reminder/)
+  assert.equal(chunks[0][0].source.lastTurn, chunks[0][0].parts.at(-1)?.turn)
+  assert.equal(draftNodes(doc([row('x')]), [page], 'draft', 'p', 'g')[0].sources[0].last, 83)
+})
+test('cold child and grandchild are selectable only through matching workspace lineage; catalog is sorted, cached and scoped', async (t) => {
+  const { store } = setup(t)
+  const opened: string[] = [],
+    closed: string[] = []
+  const child = (id: string, parentSession: string, cwd = ws.path, origin = 'subagent') => ({
+    header: { id, parentSession, cwd, origin },
+    revision: '1',
+  })
+  const records = [
+    child('grand', 'wp1'),
+    child('wp1', 'a'),
+    child('elsewhere', 'a', '/other'),
+    child('fork', 'a', ws.path, 'side'),
+    child('no-owner', 'stranger'),
+    child('cycle', 'cycle'),
+    child('bad', 'a'),
+    { header: { id: 'ordinary', cwd: ws.path }, revision: '1' },
+  ]
+  const host = {
+    workspaceRegistry: { list: () => [ws], archivedSessionIds: ['b'] },
+    sessions: {
+      get: (id: string) =>
+        ['a', 'b'].includes(id)
+          ? {
+              readEvents: async () =>
+                id === 'a'
+                  ? [
+                      ...injected,
+                      { type: 'session/title', data: { title: '旧标题' } },
+                      { type: 'session/title', data: { title: '主项目' } },
+                      { type: 'subagent/catalog', data: { childId: 'wp1', label: 'WP1' } },
+                    ]
+                  : [user(9, 'user', '旧会话')],
+            }
+          : undefined,
+    },
+    sessionPersistence: {
+      list: async () => records,
+      open: async (id: string, mode: string) => {
+        assert.equal(mode, 'read')
+        opened.push(id)
+        return {
+          read: async () => {
+            if (id === 'bad') throw Error('missing')
+            return {
+              events: [
+                { type: 'subagent/descriptor', data: { label: id === 'grand' ? '复核' : '' } },
+                reply(id === 'grand' ? 12 : 10, '结论'),
+              ],
+            }
+          },
+          close: async () => {
+            closed.push(id)
+          },
+        }
+      },
+    },
+  } as unknown as Host
+  const run = agentCall(host, store)
+  const result = await run({ action: 'sessions' })
+  assert.deepEqual(result.workspace, { id: ws.id, title: ws.title })
+  assert.deepEqual(result.sessionIds, ['grand', 'wp1', 'b', 'a', 'bad'])
+  const [grand, wp, b, a, bad] = result.sessions
+  assert.deepEqual(
+    [a.title, a.lastPromptAt, a.active, a.turns, b.archived, b.active],
+    ['主项目', 800, true, 1, true, false],
+  )
+  assert.deepEqual(
+    [grand.title, grand.parent, wp.title, wp.readOnly, wp.parent, bad.unavailable],
+    ['复核', 'wp1', 'WP1', true, 'a', true],
+  )
+  assert.ok(!(await run({ action: 'sessions', excludeCurrent: true })).sessionIds.includes('a'))
+  assert.equal(opened.filter((id) => id === 'wp1').length, 1)
+  records[1].revision = '2'
+  await run({ action: 'sessions' })
+  assert.equal(opened.filter((id) => id === 'wp1').length, 2)
+  const part = (await run({ action: 'sessions', sessionIds: ['grand'] })).sessions[0]
+  assert.equal(part.source.parent, 'wp1')
+  for (const id of ['elsewhere', 'fork', 'no-owner', 'cycle', 'ordinary']) {
+    await assert.rejects(run({ action: 'sessions', sessionIds: [id] }), /工作区/)
+    assert.ok(!opened.includes(id))
+  }
+  assert.deepEqual(opened, closed)
+})
+test('compact read and changed IDs from a 28-node graph do not return unrelated content', async (t) => {
+  const { store } = setup(t)
+  const run = agentCall({ workspaceRegistry: { list: () => [ws] } } as unknown as Host, store)
+  store.import(ws, batch, { rev: 0 })
+  const document = doc([
+    {
+      ...row('new'),
+      summary: 'S'.repeat(300),
+      text: 'body only',
+      kind: 'snapshot',
+      parents: ['item-2'],
+    },
+  ])
+  const preview = await run({ action: 'import', document })
+  assert.deepEqual(preview.ids, ['new'])
+  await run({ action: 'import', document, dryRun: false, rev: preview.rev })
+  const one = await run({ action: 'read', nodeIds: ['new'] })
+  assert.equal(one.graph.nodes.length, 1)
+  assert.equal(one.graph.nodes[0].text, 'body only')
+  const compact = await run({ action: 'read', summaryOnly: true, nodeIds: ['new'] })
+  assert.equal(compact.total, 29)
+  assert.equal(compact.graph.nodes[0].summary.length, 240)
+  assert.doesNotMatch(JSON.stringify(compact), /body only|frozen|history|item-0/)
+  await assert.rejects(run({ action: 'read', nodeIds: ['absent'] }), /不存在/)
+  assert.deepEqual((await run({ action: 'import', document })).ids, [])
+  const replaced = await run({ action: 'import', mode: 'replace', document: batch })
+  assert.deepEqual(replaced.ids, ['new'])
+})
+test('migration and Agent restore are revision-guarded, reversible and preserve frozen content, runs and existing metadata', async (t) => {
+  const { store } = setup(t)
+  const run = agentCall({ workspaceRegistry: { list: () => [ws] } } as unknown as Host, store)
+  const runs = [{ session: 'a', time: 100, digest: 'abc' }]
+  const sources = [{ session: 'a', first: 1, last: 1, firstTurn: 1, lastTurn: 1 }]
+  const document = doc([
+    { id: 'final', title: 'LoRa 协议说明', text: 'final', kind: 'snapshot', parents: ['wp'], runs },
+    { id: 'root', title: '总览', text: 'project', tags: ['已有'] },
+    { id: 'wp', title: '无线通信', text: 'branch', parents: ['root'], sources },
+    { id: 'kept', title: '原有', text: 'original', group: '我的分组', tags: ['保留'] },
+  ])
+  store.import(ws, document, { rev: 0 })
+  const before = store.read(ws)
+  const preview = await run({ action: 'migrate' })
+  assert.equal(preview.written, false)
+  assert.equal(preview.suggestions.length, 3)
+  assert.deepEqual(preview.suggestions[0].group, '无线通信')
+  assert.ok(preview.suggestions[0].tags.includes('LoRa'))
+  assert.deepEqual(store.read(ws), before)
+  const partial = await run({ action: 'migrate', nodeIds: ['final'] })
+  assert.deepEqual(partial.suggestions, preview.suggestions.slice(0, 1))
+  await assert.rejects(run({ action: 'migrate', dryRun: false }), /rev/)
+  const applied = await run({ action: 'migrate', dryRun: false, rev: preview.rev })
+  assert.ok(applied.written)
+  const after = store.read(ws)
+  for (const [i, n] of before.nodes.entries()) {
+    const suggestion = preview.suggestions.find((p: { id: string }) => p.id === n.id)
+    assert.deepEqual(after.nodes[i], { ...n, ...suggestion })
+  }
+  assert.equal((await run({ action: 'migrate' })).suggestions.length, 0)
+  const history = await run({ action: 'history' })
+  assert.equal(history.history[0].id, applied.backup)
+  const request = { action: 'restore', backup: applied.backup }
+  const dry = await run(request)
+  assert.equal(dry.replaced, 3)
+  assert.equal(dry.written, false)
+  assert.equal(store.revision(ws), 2)
+  await assert.rejects(run({ action: 'restore' }), /backup/)
+  await assert.rejects(run({ ...request, dryRun: false }), /rev/)
+  await assert.rejects(run({ ...request, dryRun: false, rev: 1 }), /其他窗口/)
+  const foreign = store.import({ ...ws, path: '/tmp/other' }, batch, { rev: 0 })
+  await assert.rejects(run({ ...request, backup: foreign.backup }), /未找到/)
+  const restored = await run({ ...request, dryRun: false, rev: dry.rev })
+  assert.deepEqual(store.read(ws), { ...before, rev: 3 })
+  assert.deepEqual(JSON.parse(store.original(ws, restored.backup)), after)
+})
+test('Markdown has a navigable DAG and a lossless appendix even with embedded JSON fences and duplicate titles', () => {
+  const text = 'unique-body\n```json\n{"nodes":[]}\n```\n<!-- grove-graph-v1 -->\n```grove\n{}\n```'
+  const input = importGraph(
+    doc([
+      { ...row('shared', ['left', 'right']), title: '结果', text },
+      row('left', ['base']),
+      row('right', ['base']),
+      { ...row('base'), title: '根 [一]' },
+    ]),
+  ).graph
+  input.rev = 14
+  const markdown = exportGraph(input, 'markdown')
+  const visible = markdown.split('<details>')[0]
+  assert.match(visible, /## 目录[\s\S]*\n  - .*#grove-2[\s\S]*\n    - .*#grove-4/)
+  assert.match(visible, /ID: base[\s\S]*ID: left[\s\S]*ID: right[\s\S]*ID: shared/)
+  assert.match(visible, /#### 结果[\s\S]*上游：.*#grove-2.*#grove-3/)
+  assert.equal(visible.split('unique-body').length, 2)
+  assert.deepEqual(validateSerialized(markdown).graph, input)
+  assert.deepEqual(
+    validateSerialized(
+      `## 旧格式\n\n<!-- grove-graph-v1 -->\n\`\`\`json\n${JSON.stringify(input)}\n\`\`\``,
+    ).graph,
+    input,
   )
 })

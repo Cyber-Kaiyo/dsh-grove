@@ -25,7 +25,7 @@ __export(client_exports, {
   inject: () => inject
 });
 module.exports = __toCommonJS(client_exports);
-var import_react7 = require("react");
+var import_react8 = require("react");
 
 // node_modules/lucide-react/dist/esm/createLucideIcon.js
 var import_react2 = require("react");
@@ -454,7 +454,13 @@ function bridge(ctx) {
     change: (w, rev, action) => call("change", w, { rev, action }),
     exportGraph: (w, format) => call("export", w, { format }),
     revision: (w) => call("revision", w),
+    migrate: (w, rev, nodeIds, dryRun = true) => call(
+      "migrate",
+      w,
+      { rev, nodeIds, dryRun }
+    ),
     original: (w, backup) => call("original", w, { backup }),
+    catalog: (w, currentSession) => call("sessions", w, { currentSession }),
     sessions: (w, ranges, includeTools = true) => call("sessions", w, { ranges, includeTools }),
     importGraph: (w, rev, document2, dryRun = true, options = {}) => call("import", w, { rev, document: document2, dryRun, ...options }),
     replies: (w, session) => call("replies", w, { session }),
@@ -527,7 +533,8 @@ function collect(graph, id, includeTask = true) {
     const key = part.id + "@" + part.version;
     const before = parts.get(key);
     if (before && (!before.abbreviated || short || part.abbreviated)) return;
-    if (short && !part.summary.trim()) throw Error(`\u300C${part.title}\u300D\u7F3A\u5C11\u6458\u8981\uFF0C\u8BF7\u586B\u5199\u6458\u8981\u6216\u4F7F\u7528\u5168\u6587`);
+    if (short && !part.summary.trim())
+      throw Error(`\u300C${part.title}\u300D\u7F3A\u5C11\u6458\u8981\uFF0C\u8BF7\u586B\u5199\u6458\u8981\u6216\u4F7F\u7528\u5168\u6587`);
     parts.set(key, short ? { ...part, text: part.summary, abbreviated: true } : part);
   }
   function walk(key, mode) {
@@ -7191,28 +7198,44 @@ function Canvas({
 }
 
 // src/editor.tsx
-var import_react4 = require("react");
+var import_react5 = require("react");
 
 // src/sessions.ts
 function transcript(selection) {
-  return selection.parts.map((p) => `[\u7B2C${p.turn}\u8F6E #${p.seq} ${p.role}] ${p.text}`).join("\n");
+  return selection.parts.flatMap((p) => {
+    const label = `\u7B2C${p.turn}\u8F6E #${p.seq}`;
+    return [
+      ...p.text ? [`[${label} ${p.role}] ${p.text}`] : [],
+      ...p.tools?.length ? [`[${label} tools] ${p.tools.join("\u3001")}`] : []
+    ];
+  }).join("\n");
 }
 
 // src/drafts.ts
 function splitHistory(inputs2, budget = 48e3) {
+  if (!Number.isSafeInteger(budget) || budget <= 512) throw Error("\u5206\u6279\u9884\u7B97\u8FC7\u5C0F");
   const groups = [];
   let batch = [], used = 0;
   for (const input of inputs2) {
+    let current;
     for (const part of input.parts) {
-      for (let i = 0; i < part.text.length; i += budget - 512) {
-        const text = part.text.slice(i, i + budget - 512), cost = text.length + 100;
-        if (used + cost > budget && batch.length) {
+      const { tools, ...message } = part;
+      const pieces = [];
+      const size = budget - 400;
+      for (let i = 0; i < part.text.length; i += size)
+        pieces.push({ ...message, text: part.text.slice(i, i + size) });
+      if (tools?.length) pieces.push({ ...message, text: "", tools });
+      for (const piece of pieces) {
+        const cost = piece.text.length + (piece.tools?.join("\u3001").length ?? 0) + 80;
+        const header = (input.source.title ?? input.source.session).length + 24;
+        if (used + cost + (current ? 0 : header) > budget && batch.length) {
           groups.push(batch);
           batch = [];
+          current = void 0;
           used = 0;
         }
-        let current = batch.at(-1);
-        if (!current || current.source.session !== input.source.session) {
+        if (!current) {
+          used += header;
           current = {
             source: {
               ...input.source,
@@ -7225,7 +7248,7 @@ function splitHistory(inputs2, budget = 48e3) {
           };
           batch.push(current);
         }
-        current.parts.push({ ...part, text });
+        current.parts.push(piece);
         current.source.last = part.seq;
         current.source.lastTurn = part.turn;
         used += cost;
@@ -7297,6 +7320,43 @@ function draftNodes(reply, batch, draft, prefix, group) {
   return nodes;
 }
 
+// src/use-sessions.ts
+var import_react4 = require("react");
+function useSessions(api, ws, enabled, current) {
+  const live = (0, import_react4.useSyncExternalStore)(api.subscribe, api.snapshot).byId;
+  const [data, set2] = (0, import_react4.useState)();
+  const [error, fail] = (0, import_react4.useState)("");
+  (0, import_react4.useEffect)(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    api.catalog(ws.id, current).then(
+      (result) => {
+        if (!cancelled) set2(result);
+      },
+      () => {
+        if (!cancelled) fail("\u5B8C\u6574\u76EE\u5F55\u8BFB\u53D6\u5931\u8D25\uFF0C\u5F53\u524D\u4EC5\u663E\u793A\u5DF2\u767B\u8BB0\u7684\u4F1A\u8BDD\u3002");
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [api, ws.id, enabled, current]);
+  const info = new Map(data?.sessions.map((s) => [s.id, s]));
+  const name = (id) => live[id]?.displayTitle || live[id]?.title || info.get(id)?.title || id;
+  const title = (id) => {
+    const parent = info.get(id)?.parent;
+    return (parent ? `\u5B50\u4EE3\u7406 \xB7 ${name(parent).slice(0, 60)} / ${name(id)}` : name(id)).slice(0, 256);
+  };
+  return {
+    live,
+    info,
+    title,
+    ids: data?.sessionIds ?? ws.sessionIds,
+    loading: enabled && !data && !error,
+    error
+  };
+}
+
 // src/editor.tsx
 var import_jsx_runtime2 = require("react/jsx-runtime");
 function Modal({
@@ -7304,8 +7364,8 @@ function Modal({
   close,
   children
 }) {
-  const dialog = (0, import_react4.useRef)(null);
-  (0, import_react4.useLayoutEffect)(() => {
+  const dialog = (0, import_react5.useRef)(null);
+  (0, import_react5.useLayoutEffect)(() => {
     const el = dialog.current;
     el.showModal();
     el.querySelector("[data-first]")?.focus();
@@ -7350,13 +7410,13 @@ function Editor({
   external,
   resolveDraft
 }) {
-  const [form, set2] = (0, import_react4.useState)(draft.input), [check, setCheck] = (0, import_react4.useState)(false), [sid, choose] = (0, import_react4.useState)(draft.session ?? ""), [responses, load] = (0, import_react4.useState)([]), [error, fail] = (0, import_react4.useState)(""), [reading, wait] = (0, import_react4.useState)(false);
+  const [form, set2] = (0, import_react5.useState)(draft.input), [check, setCheck] = (0, import_react5.useState)(false), [sid, choose] = (0, import_react5.useState)(draft.session ?? ""), [responses, load] = (0, import_react5.useState)([]), [error, fail] = (0, import_react5.useState)(""), [reading, wait] = (0, import_react5.useState)(false);
   const { node } = draft;
-  const [round, refresh] = (0, import_react4.useState)(0);
+  const [round, refresh] = (0, import_react5.useState)(0);
   function patch(v) {
     set2({ ...form, ...v });
   }
-  (0, import_react4.useEffect)(() => {
+  (0, import_react5.useEffect)(() => {
     let current = true;
     load([]);
     fail("");
@@ -7385,12 +7445,19 @@ function Editor({
       return false;
     }
   });
-  const catalog = (0, import_react4.useSyncExternalStore)(api.subscribe, api.snapshot).byId;
-  const [extracting, track] = (0, import_react4.useState)(false);
-  const [instruction2, customize] = (0, import_react4.useState)(instruction);
-  const [draftSession, setDraftSession] = (0, import_react4.useState)("");
-  const cancel = (0, import_react4.useRef)(null);
-  (0, import_react4.useEffect)(() => () => cancel.current?.abort(), []);
+  const [browse, setBrowse] = (0, import_react5.useState)(!!sid);
+  const {
+    live: catalog,
+    ids,
+    title,
+    info,
+    error: directoryError
+  } = useSessions(api, workspace, browse);
+  const [extracting, track] = (0, import_react5.useState)(false);
+  const [instruction2, customize] = (0, import_react5.useState)(instruction);
+  const [draftSession, setDraftSession] = (0, import_react5.useState)("");
+  const cancel = (0, import_react5.useRef)(null);
+  (0, import_react5.useEffect)(() => () => cancel.current?.abort(), []);
   async function extract() {
     fail("");
     track(true);
@@ -7453,15 +7520,20 @@ function Editor({
             "select",
             {
               "aria-label": "\u9009\u62E9\u4F1A\u8BDD",
+              onFocus: () => setBrowse(true),
               disabled: extracting,
               value: sid,
               onChange: (e) => choose(e.target.value),
               children: [
                 /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value: "", children: "\u624B\u52A8\u586B\u5199" }),
-                workspace.sessionIds.map((id) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("option", { value: id, children: catalog[id]?.displayTitle || catalog[id]?.title || id }, id))
+                ids.map((id) => /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("option", { value: id, disabled: info.get(id)?.unavailable, children: [
+                  info.get(id)?.archived && "\u5DF2\u5F52\u6863 \xB7 ",
+                  title(id)
+                ] }, id))
               ]
             }
           ),
+          directoryError && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("small", { children: directoryError }),
           sid && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("details", { className: "gv-extract", children: [
             /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("summary", { children: "\u7528 AI \u63D0\u70BC\u6574\u4E2A\u4F1A\u8BDD" }),
             /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { className: "gv-muted", children: "\u5728\u72EC\u7ACB\u4F1A\u8BDD\u4E2D\u63D0\u70BC\u7528\u6237\u6D88\u606F\u3001\u53EF\u89C1\u56DE\u590D\u548C\u5DE5\u5177\u6458\u8981\u3002\u539F\u4F1A\u8BDD\u53EA\u8BFB\u3002" }),
@@ -7503,7 +7575,17 @@ function Editor({
                 if (r)
                   patch({
                     text: r.text,
-                    sources: [{ session: sid, first: r.seq, last: r.seq, firstTurn: 0, lastTurn: 0 }]
+                    sources: [
+                      {
+                        session: sid,
+                        title: title(sid),
+                        parent: r.parent,
+                        first: r.seq,
+                        last: r.seq,
+                        firstTurn: r.turn,
+                        lastTurn: r.turn
+                      }
+                    ]
                   });
               },
               children: [
@@ -7673,25 +7755,22 @@ function Editor({
 }
 
 // src/transfer.tsx
-var import_react5 = require("react");
+var import_react6 = require("react");
 var import_jsx_runtime3 = require("react/jsx-runtime");
 function reason(e) {
   return e instanceof Error ? e.message : String(e);
 }
 function Transfer({ api, ws, graph, initial, origin, close, done }) {
-  const [document2, setDoc] = (0, import_react5.useState)(initial ?? ""), [preview, show] = (0, import_react5.useState)(), [mode, method] = (0, import_react5.useState)("merge"), [autoLayout, arrange] = (0, import_react5.useState)(false);
-  const [busy, wait] = (0, import_react5.useState)(false), [error, fail] = (0, import_react5.useState)(""), [progress, note] = (0, import_react5.useState)(""), [version, base] = (0, import_react5.useState)(graph.rev);
-  const [ranges, select] = (0, import_react5.useState)(origin ? [{ session: origin }] : []), [tools, toggle] = (0, import_react5.useState)(true), [filter, search] = (0, import_react5.useState)(""), [selections, read] = (0, import_react5.useState)(), [request, ask] = (0, import_react5.useState)(instruction);
-  const [partial, savePartial] = (0, import_react5.useState)([]);
-  const [response, answer] = (0, import_react5.useState)(""), [draftId, identify] = (0, import_react5.useState)("");
-  const controller = (0, import_react5.useRef)(null);
-  (0, import_react5.useEffect)(() => () => controller.current?.abort(), []);
-  const catalog = (0, import_react5.useSyncExternalStore)(api.subscribe, api.snapshot).byId;
-  const title = (id) => {
-    const parent = ws.children?.[id];
-    return ((parent ? `\u5B50\u4EE3\u7406 \xB7 ${catalog[parent]?.displayTitle || parent.slice(-8)} / ` : "") + (catalog[id]?.displayTitle || catalog[id]?.title || id)).slice(0, 256);
-  };
-  const [fromHistory, setHistory] = (0, import_react5.useState)(initial === void 0);
+  const [document2, setDoc] = (0, import_react6.useState)(initial ?? ""), [preview, show] = (0, import_react6.useState)(), [mode, method] = (0, import_react6.useState)("merge"), [autoLayout, arrange] = (0, import_react6.useState)(false);
+  const [busy, wait] = (0, import_react6.useState)(false), [error, fail] = (0, import_react6.useState)(""), [progress, note] = (0, import_react6.useState)(""), [version, base] = (0, import_react6.useState)(graph.rev);
+  const [ranges, select] = (0, import_react6.useState)(origin ? [{ session: origin }] : []), [tools, toggle] = (0, import_react6.useState)(true), [filter, search] = (0, import_react6.useState)(""), [selections, read] = (0, import_react6.useState)(), [request, ask] = (0, import_react6.useState)(instruction);
+  const [partial, savePartial] = (0, import_react6.useState)([]);
+  const [response, answer] = (0, import_react6.useState)(""), [draftId, identify] = (0, import_react6.useState)("");
+  const controller = (0, import_react6.useRef)(null);
+  (0, import_react6.useEffect)(() => () => controller.current?.abort(), []);
+  const [fromHistory, setHistory] = (0, import_react6.useState)(initial === void 0);
+  const directory = useSessions(api, ws, fromHistory, origin);
+  const { title, info } = directory;
   async function run(body) {
     fail("");
     wait(true);
@@ -7713,7 +7792,12 @@ function Transfer({ api, ws, graph, initial, origin, close, done }) {
   }
   async function material() {
     const value = await api.sessions(ws.id, ranges, tools);
-    read(value.sessions.map((s) => ({ ...s, source: { ...s.source, title: title(s.source.session) } })));
+    read(
+      value.sessions.map((s) => ({
+        ...s,
+        source: { ...s.source, title: title(s.source.session) }
+      }))
+    );
   }
   async function extract() {
     if (!selections) return;
@@ -7768,9 +7852,10 @@ function Transfer({ api, ws, graph, initial, origin, close, done }) {
     }
     await done(result);
   }
-  const visible = ws.sessionIds.filter(
-    (id) => `${title(id)} ${id}`.toLowerCase().includes(filter.toLowerCase())
+  const visible = directory.ids.filter(
+    (id) => `${title(id)} ${id} ${info.get(id)?.parent ?? ""}`.toLowerCase().includes(filter.toLowerCase())
   );
+  const selectable = visible.filter((id) => !info.get(id)?.unavailable && info.get(id)?.turns !== 0);
   return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(
     Modal,
     {
@@ -7795,30 +7880,46 @@ function Transfer({ api, ws, graph, initial, origin, close, done }) {
               /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
                 "button",
                 {
-                  disabled: busy,
-                  onClick: () => updateRanges(visible.map((session) => ({ session }))),
+                  disabled: busy || directory.loading || !selectable.length,
+                  onClick: () => updateRanges(
+                    selectable.map(
+                      (session) => ranges.find((r) => r.session === session) ?? { session }
+                    )
+                  ),
                   children: "\u5168\u9009\u5339\u914D"
                 }
               ),
               /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { disabled: busy, onClick: () => updateRanges([]), children: "\u6E05\u7A7A" })
             ] }),
+            directory.loading && /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("small", { children: "\u6B63\u5728\u8BFB\u53D6\u4F1A\u8BDD\u4E0E\u5B50\u4EE3\u7406\u76EE\u5F55\u2026" }),
+            directory.error && /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("small", { children: directory.error }),
             /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("fieldset", { disabled: busy, className: "gv-sessions", children: [
               visible.map((id) => {
                 const range = ranges.find((r) => r.session === id);
+                const item = info.get(id);
                 return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { children: [
                   /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("label", { className: "gv-row", children: [
                     /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
                       "input",
                       {
                         type: "checkbox",
+                        disabled: !range && !selectable.includes(id),
                         checked: !!range,
                         onChange: (e) => updateRanges(
                           e.target.checked ? [...ranges, { session: id }] : ranges.filter((r) => r !== range)
                         )
                       }
                     ),
-                    title(id),
-                    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("small", { children: id.slice(-8) })
+                    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { title: id, children: [
+                      item?.active && "\u5F53\u524D \xB7 ",
+                      item?.archived && "\u5DF2\u5F52\u6863 \xB7 ",
+                      title(id)
+                    ] }),
+                    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("small", { children: [
+                      item && (item.unavailable ? "\u4E0D\u53EF\u8BFB\u53D6 \xB7 " : `${item.turns} \u8F6E \xB7 `),
+                      item?.lastPromptAt ? `${new Date(item.lastPromptAt).toLocaleDateString("zh-CN")} \xB7 ` : "",
+                      id.slice(-8)
+                    ] })
                   ] }),
                   range && /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "gv-ranges", children: ["firstTurn", "lastTurn", "first", "last"].map((key, i) => /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("label", { children: [
                     ["\u8D77\u59CB\u8F6E", "\u7ED3\u675F\u8F6E", "\u8D77\u59CB\u5E8F\u53F7", "\u7ED3\u675F\u5E8F\u53F7"][i],
@@ -7862,10 +7963,11 @@ function Transfer({ api, ws, graph, initial, origin, close, done }) {
               /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("details", { open: true, children: [
                 /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("summary", { children: [
                   selections.length,
-                  " \u4E2A\u4F1A\u8BDD \xB7 ",
-                  selections.reduce((sum, s) => sum + s.parts.length, 0),
+                  " \u4E2A\u4F1A\u8BDD \xB7",
                   " ",
-                  "\u6761\u6D88\u606F \xB7 ",
+                  selections.reduce((sum, s) => sum + s.parts.length, 0),
+                  " \u6761\u6D88\u606F \xB7",
+                  " ",
                   splitHistory(selections).length,
                   " \u6279"
                 ] }),
@@ -8009,7 +8111,7 @@ function Transfer({ api, ws, graph, initial, origin, close, done }) {
 }
 
 // src/management.tsx
-var import_react6 = require("react");
+var import_react7 = require("react");
 var import_jsx_runtime4 = require("react/jsx-runtime");
 var emptyFilters = () => ({ kind: "", source: "", group: "", tag: "", start: "", end: "" });
 function visibleGraph(graph, f, folded) {
@@ -8049,9 +8151,10 @@ function Management({
   reset,
   busy,
   runAction,
-  remove
+  remove,
+  migrate
 }) {
-  const [group, setGroup] = (0, import_react6.useState)(""), [tags, setTags] = (0, import_react6.useState)("");
+  const [group, setGroup] = (0, import_react7.useState)(""), [tags, setTags] = (0, import_react7.useState)("");
   const sources = /* @__PURE__ */ new Map([
     ["manual", "\u624B\u52A8\u521B\u5EFA"],
     ["session", "\u6765\u81EA\u4F1A\u8BDD"],
@@ -8120,6 +8223,7 @@ function Management({
         marked.length
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { onClick: () => mark(visible.nodes.map((n) => n.id)), children: "\u5168\u9009\u53EF\u89C1" }),
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { disabled: busy || !graph.nodes.length, onClick: migrate, children: marked.length ? "\u8865\u5168\u6240\u9009\u5206\u7EC4\u548C\u6807\u7B7E" : "\u8865\u5168\u5206\u7EC4\u548C\u6807\u7B7E" }),
       marked.length ? /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(import_jsx_runtime4.Fragment, { children: [
         /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { onClick: () => mark([]), children: "\u6E05\u7A7A\u9009\u62E9" }),
         /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
@@ -8167,7 +8271,7 @@ function Management({
 }
 
 // src/style.css
-var style_default = ".gv {\n  --paper: #fff;\n  --bg: #f6f8f6;\n  --ink: #20352f;\n  --line: #dce4df;\n  --dim: #65766f;\n  --leaf: #17654f;\n  --dot: #d6ded9;\n  --hover: #eff5f1;\n  --warn: #96500d;\n  --shadow: 0 3px 12px #1b47330c;\n  position: relative;\n  isolation: isolate;\n  display: flex;\n  flex-direction: column;\n  flex: 1;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  min-width: 0;\n  overflow: hidden;\n  font:\n    14px/1.55 system-ui,\n    'Noto Sans CJK SC',\n    sans-serif;\n  color: var(--ink);\n  background: var(--paper);\n  container-type: inline-size;\n}\n.gv * {\n  box-sizing: border-box;\n}\n.gv svg:not(.gv-wires) {\n  width: 16px;\n  height: 16px;\n  flex: none;\n}\n.gv button,\n.gv input,\n.gv textarea,\n.gv select {\n  font: inherit;\n  color: inherit;\n  line-height: 1.45;\n  border: 1px solid var(--line);\n  background: var(--paper);\n  padding: 8px 11px;\n  border-radius: 9px;\n  min-width: 0;\n  max-width: 100%;\n  outline-offset: 2px;\n}\n.gv :focus-visible {\n  outline: 2px solid #509579;\n}\n.gv select {\n  cursor: pointer;\n}\n.gv textarea {\n  resize: vertical;\n  min-height: 56px;\n  line-height: 1.65;\n}\n.gv button,\n.gv b,\n.gv small,\n.gv-label,\n.gv-brand,\n.gv-project,\n.gv-badge,\n.gv-row,\n.gv-top,\n.gv-between,\n.gv-tools,\n.gv footer,\n.gv-alert,\n.gv-notice,\n.gv-finder {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n}\n.gv button {\n  font-weight: 500;\n  font-size: 13px;\n  justify-content: center;\n  cursor: pointer;\n  white-space: nowrap;\n  transition:\n    background 0.13s,\n    border-color 0.13s,\n    box-shadow 0.13s;\n}\n.gv button:hover {\n  background: var(--hover);\n  border-color: #95afa4;\n}\n.gv button:disabled {\n  opacity: 0.45;\n  cursor: default;\n}\n.gv .primary {\n  color: white;\n  background: #17654f;\n  border-color: #17654f;\n}\n.gv .primary:hover {\n  background: #104d3d;\n}\n.gv .danger {\n  background: #a83d3d;\n  color: white;\n}\n.gv h2,\n.gv p,\n.gv pre {\n  margin: 0;\n}\n.gv h2 {\n  font-weight: 650;\n  line-height: 1.4;\n  font-size: 19px;\n  overflow-wrap: anywhere;\n}\n.gv small,\n.gv-muted,\n.gv-counter,\n.gv-file {\n  color: var(--dim);\n  font-size: 12px;\n}\n.gv .gv-muted {\n  font-size: 13px;\n  line-height: 1.65;\n}\n.gv-between {\n  justify-content: space-between;\n}\n.gv-top {\n  height: 66px;\n  flex: none;\n  gap: 9px;\n  border-bottom: 1px solid var(--line);\n  padding: 0 20px;\n}\n.gv-brand {\n  font-weight: 700;\n  font-size: 19px;\n  letter-spacing: -0.6px;\n  gap: 9px;\n  padding-right: 18px;\n  border-right: 1px solid var(--line);\n}\n.gv-brand span,\n.gv-emblem {\n  background: #164e41;\n  color: #d6f7a5;\n  display: grid;\n  place-items: center;\n  border-radius: 10px;\n  width: 32px;\n  height: 32px;\n}\n.gv .gv-brand svg {\n  width: 20px;\n  height: 20px;\n}\n.gv-project {\n  margin-left: 8px;\n  gap: 1px;\n  max-width: 30%;\n}\n.gv-project select {\n  padding: 6px;\n  background: none;\n  border: 0;\n  font-weight: 600;\n}\n.gv-top code {\n  color: var(--dim);\n  font-size: 12px;\n}\n.gv-spacer {\n  flex: 1;\n}\n.gv-body {\n  display: flex;\n  flex: 1;\n  overflow: hidden;\n  min-height: 0;\n}\n.gv-canvas {\n  position: relative;\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  cursor: grab;\n  background-color: var(--bg);\n  background-image: radial-gradient(var(--dot) 1.05px, transparent 1.1px);\n  touch-action: none;\n  user-select: none;\n}\n.gv-canvas:active {\n  cursor: grabbing;\n}\n.gv-layer {\n  position: absolute;\n  left: 0;\n  top: 0;\n  transform-origin: 0 0;\n}\n.gv-wires {\n  position: absolute;\n  overflow: visible;\n  pointer-events: none;\n  left: 0;\n  top: 0;\n}\n.gv-empty {\n  position: absolute;\n  inset: 0;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 18px;\n  cursor: default;\n  pointer-events: none;\n}\n.gv-empty > * {\n  pointer-events: auto;\n}\n.gv-empty h2 {\n  font-size: 22px;\n}\n.gv-empty p {\n  line-height: 1.85;\n  color: var(--dim);\n  text-align: center;\n}\n.gv-emblem {\n  width: 60px;\n  height: 60px;\n  border-radius: 18px;\n  box-shadow: 0 5px 12px #164e4120;\n}\n.gv .gv-emblem svg {\n  height: 34px;\n  width: 34px;\n}\n.gv .gv-card {\n  max-width: none;\n  background: var(--paper);\n  text-align: left;\n  flex-direction: column;\n  align-items: stretch;\n  justify-content: space-between;\n  position: absolute;\n  border-radius: 14px;\n  border: 1px solid var(--line);\n  box-shadow:\n    0 2px 4px #20382f0a,\n    0 6px 18px #20382f06;\n  padding: 14px 16px;\n  cursor: grab;\n  gap: 6px;\n}\n.gv-card:before,\n.gv-card:after {\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  background: var(--paper);\n  border: 1.5px solid #8bac9f;\n  content: '';\n  position: absolute;\n  left: calc(50% - 4px);\n}\n.gv-card:before {\n  top: -5px;\n}\n.gv-card:after {\n  bottom: -5px;\n}\n.gv .gv-card:hover {\n  background: var(--paper);\n  border-color: #72a48e;\n}\n.gv .gv-card.selected {\n  box-shadow:\n    0 0 0 1px var(--leaf),\n    0 0 0 5px #4d937d20,\n    0 6px 20px #0d463215;\n  border-color: var(--leaf);\n}\n.gv-card strong,\n.gv-cardfoot,\n.gv-list span,\n.gv-edge span {\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n.gv-card strong {\n  font-size: 16px;\n  font-weight: 650;\n}\n.gv-cardfoot {\n  color: var(--dim);\n  font-size: 12px;\n  font-weight: 400;\n}\n.gv-badge {\n  gap: 5px;\n  color: var(--tone);\n  background: color-mix(in srgb, var(--tone) 10%, var(--paper));\n  border-radius: 6px;\n  font-size: 12px;\n  padding: 3px 7px;\n  font-weight: 600;\n}\n.gv-note {\n  --tone: #3571ad;\n}\n.gv-skill {\n  --tone: #8152a4;\n}\n.gv-task {\n  --tone: #b16620;\n}\n.gv-snapshot {\n  --tone: #137557;\n}\n.gv-result {\n  --tone: #a24865;\n}\n.gv .gv-badge svg,\n.gv .gv-alert svg,\n.gv small svg {\n  width: 14px;\n  height: 14px;\n}\n.gv-live {\n  color: var(--leaf);\n}\n.gv-live:before {\n  content: '';\n  display: inline-block;\n  width: 7px;\n  height: 7px;\n  background: #30a67f;\n  border-radius: 50%;\n  margin-right: 6px;\n}\n.gv-alert {\n  color: var(--warn);\n}\n.gv-tools,\n.gv-finder,\n.gv-hits {\n  position: absolute;\n  background: var(--paper);\n  box-shadow: var(--shadow);\n  border: 1px solid var(--line);\n  border-radius: 11px;\n  cursor: default;\n  padding: 4px;\n  gap: 2px;\n}\n.gv-tools {\n  left: 20px;\n  bottom: 20px;\n}\n.gv-tools i {\n  width: 1px;\n  height: 16px;\n  background: var(--line);\n}\n.gv .gv-tools button,\n.gv .gv-list,\n.gv .gv-finder button,\n.gv .gv-finder input,\n.gv .gv-switch button {\n  border: 0;\n  background: transparent;\n  padding: 6px 8px;\n}\n.gv .gv-tools button:hover,\n.gv .gv-list:hover,\n.gv .gv-hits button:hover {\n  background: var(--hover);\n}\n.gv-finder {\n  left: 20px;\n  top: 20px;\n  width: 204px;\n  padding: 3px 10px;\n  color: var(--dim);\n}\n.gv .gv-finder input {\n  font-size: 13px;\n  outline: none;\n  width: 100%;\n}\n.gv-hits {\n  left: 0;\n  top: 45px;\n  width: 240px;\n  max-height: 270px;\n  overflow: auto;\n}\n.gv .gv-hits button {\n  width: 100%;\n  justify-content: space-between;\n  white-space: normal;\n  overflow-wrap: anywhere;\n}\n.gv-counter {\n  position: absolute;\n  right: 20px;\n  bottom: 32px;\n  pointer-events: none;\n}\n.gv-info {\n  flex: none;\n  display: flex;\n  flex-direction: column;\n  gap: 14px;\n  width: 312px;\n  padding: 22px 20px 0;\n  overflow: auto;\n  border-left: 1px solid var(--line);\n  background: var(--paper);\n}\n.gv-info > * {\n  flex: none;\n}\n.gv-copy {\n  max-height: 192px;\n  overflow: auto;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  font-size: 13px;\n  line-height: 1.8;\n}\n.gv-wide {\n  width: 100%;\n}\n.gv-actions button:not(:last-child),\n.gv-bottom .gv-row button {\n  flex: 1;\n}\n.gv-block {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding-top: 14px;\n  border-top: 1px solid var(--line);\n}\n.gv-block b,\n.gv-between b {\n  font-size: 13px;\n  font-weight: 600;\n}\n.gv .gv-list {\n  width: 100%;\n  justify-content: flex-start;\n}\n.gv-list small,\n.gv-list svg {\n  margin-left: auto;\n  flex: none;\n}\n.gv-list small + svg {\n  margin: 0;\n}\n.gv-file {\n  overflow-wrap: anywhere;\n}\n.gv-session {\n  gap: 3px;\n}\n.gv .gv-session button:last-child {\n  padding: 6px;\n}\n.gv-bottom {\n  margin-top: auto;\n  display: grid;\n  gap: 9px;\n  position: sticky;\n  bottom: 0;\n  background: var(--paper);\n  padding: 16px 0 20px;\n  border-top: 1px solid var(--line);\n}\n.gv-bottom .primary {\n  padding: 11px;\n}\n.gv-modal::backdrop {\n  background: #10261e54;\n  backdrop-filter: blur(2px);\n}\n.gv .gv-modal {\n  position: fixed;\n  inset: 0;\n  margin: auto;\n  padding: 0;\n  border: none;\n  color: var(--ink);\n  width: min(570px, 94vw);\n  display: flex;\n  flex-direction: column;\n  max-height: 90vh;\n  background: var(--paper);\n  border-radius: 18px;\n  box-shadow: 0 16px 60px #071c1430;\n  overflow: hidden;\n}\n.gv-modal header,\n.gv-modal footer {\n  padding: 15px 22px;\n  flex: none;\n}\n.gv-modal header {\n  border-bottom: 1px solid var(--line);\n}\n.gv-modal footer {\n  justify-content: flex-end;\n  border-top: 1px solid var(--line);\n  gap: 10px;\n}\n.gv-scroll {\n  padding: 19px 23px;\n  overflow: auto;\n  overflow-wrap: anywhere;\n}\n.gv-scroll > * + * {\n  margin-top: 14px;\n}\n.gv label,\n.gv-label {\n  font-size: 13px;\n  font-weight: 600;\n}\n.gv label:not(.gv-row) {\n  display: block;\n}\n.gv label input:not([type='checkbox']),\n.gv label textarea,\n.gv-scroll > select {\n  margin-top: 6px;\n  display: block;\n  width: 100%;\n  font-size: 14px;\n  font-weight: 400;\n}\n.gv .gv-scroll > select {\n  margin-top: 10px;\n}\n.gv .gv-edge {\n  margin-top: 7px;\n  font-size: 12px;\n}\n.gv-edge span {\n  flex: 1;\n}\n.gv .gv-edge button,\n.gv .gv-edge select {\n  padding: 6px;\n}\n.gv .gv-switch {\n  display: flex;\n  gap: 4px;\n  background: var(--bg);\n  border-radius: 10px;\n  padding: 4px;\n}\n.gv .gv-switch button {\n  flex: 1;\n}\n.gv .gv-switch [aria-pressed='true'] {\n  background: var(--paper);\n  color: var(--leaf);\n  box-shadow: var(--shadow);\n  font-weight: 600;\n}\n.gv-warning,\n.gv-error {\n  background: #fff4df;\n  color: #98500a;\n  border-radius: 9px;\n  font-size: 13px;\n  line-height: 1.6;\n  padding: 9px 12px;\n  overflow-wrap: anywhere;\n}\n.gv pre {\n  background: var(--bg);\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  padding: 14px;\n  border-radius: 10px;\n  font:\n    13px/1.7 ui-monospace,\n    monospace;\n  max-height: none;\n}\n.gv-notice {\n  position: fixed;\n  bottom: 28px;\n  left: 50%;\n  transform: translateX(-50%);\n  z-index: 30;\n  max-width: 84vw;\n  border-radius: 12px;\n  padding: 10px 16px;\n  color: white;\n  background: #7b3f2d;\n  box-shadow: var(--shadow);\n  overflow-wrap: anywhere;\n}\n.gv .gv-notice button {\n  background: transparent;\n  border: 0;\n  padding: 4px;\n}\n.gv-spin {\n  animation: grove-spin 1.25s linear infinite;\n}\n@keyframes grove-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n@container (max-width:810px) {\n  .gv-info {\n    width: 263px;\n    padding: 16px 12px 0;\n  }\n  .gv-counter,\n  .gv-top code {\n    display: none;\n  }\n  .gv-top {\n    padding: 0 10px;\n    gap: 5px;\n  }\n  .gv-brand {\n    padding-right: 10px;\n  }\n  .gv .gv-top button {\n    padding: 8px;\n  }\n  .gv-project {\n    margin-left: 0;\n    max-width: 23%;\n  }\n  .gv-tools,\n  .gv-finder {\n    left: 10px;\n  }\n}\n@container (max-width:610px) {\n  .gv-body {\n    flex-direction: column;\n  }\n  .gv-info {\n    width: 100%;\n    height: 46%;\n    border-left: 0;\n    border-top: 1px solid var(--line);\n  }\n  .gv-bottom {\n    position: static;\n  }\n  .gv-top {\n    height: auto;\n    flex-wrap: wrap;\n    padding: 7px;\n  }\n  .gv-brand {\n    font-size: 0;\n    gap: 0;\n  }\n  .gv-project {\n    max-width: 35%;\n  }\n  .gv-tools {\n    bottom: 6px;\n  }\n  .gv-finder {\n    top: 6px;\n  }\n  .gv-empty h2 {\n    font-size: 18px;\n  }\n  .gv-empty {\n    gap: 9px;\n  }\n}\n@media (prefers-color-scheme: dark) {\n  .gv {\n    --paper: #202725;\n    --bg: #171e1c;\n    --ink: #e7f1ed;\n    --line: #37433e;\n    --dim: #a4b6ad;\n    --leaf: #78ceb0;\n    --dot: #35433e;\n    --hover: #2a3833;\n    --warn: #ffbd6a;\n  }\n  .gv-note {\n    --tone: #92bff3;\n  }\n  .gv-skill {\n    --tone: #dbacff;\n  }\n  .gv-task {\n    --tone: #fac283;\n  }\n  .gv-snapshot {\n    --tone: #8ad7b5;\n  }\n  .gv-result {\n    --tone: #f9a6c0;\n  }\n}\n\n.gv-extract {\n  background: var(--bg);\n  border-radius: 10px;\n  padding: 10px 12px;\n}\n.gv-extract summary {\n  cursor: pointer;\n  color: var(--leaf);\n  font-weight: 600;\n}\n.gv .gv-extract textarea {\n  width: 100%;\n  margin: 10px 0;\n}\n.gv-extract p {\n  padding-top: 8px;\n}\n.gv .gv-top {\n  flex-wrap: wrap;\n  height: auto;\n  min-height: 66px;\n  padding-block: 9px;\n}\n.gv.gv-tab {\n  height: calc(var(--dsh-conversation-viewport-height, 78vh) - var(--dsh-composer-height, 130px) - 12px);\n  min-height: 410px;\n}\n\n.gv .gv-choose {\n  width: 100%;\n  justify-content: flex-start;\n  gap: 12px;\n  padding: 12px 15px;\n  text-align: left;\n  white-space: normal;\n}\n.gv .gv-choose span {\n  flex: 1;\n}\n.gv .gv-choose small {\n  font-weight: 400;\n  margin-top: 3px;\n}\n.gv-issues {\n  position: absolute;\n  z-index: 8;\n  top: 14px;\n  right: 16px;\n  max-width: min(520px, 60%);\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 7px;\n  padding: 10px 13px;\n  border: 1px solid #e7b96f;\n  border-radius: 10px;\n  background: #fff5df;\n  color: #7b4a0b;\n  box-shadow: var(--shadow);\n  font-size: 12px;\n}\n.gv-issues b {\n  font-size: 13px;\n}\n.gv-issues button {\n  padding: 4px 8px;\n  margin-left: auto;\n}\n.gv-management,\n.gv-status {\n  padding: 9px 18px;\n  background: var(--bg);\n  border-bottom: 1px solid var(--line);\n  font-size: 12px;\n  flex: none;\n}\n.gv-management {\n  max-height: 30%;\n  overflow: auto;\n}\n.gv-management .gv-row,\n.gv-status {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 7px;\n}\n.gv-status {\n  color: var(--warn);\n  justify-content: space-between;\n}\n.gv-management .gv-row + .gv-row {\n  margin-top: 7px;\n}\n.gv .gv-management :is(button, select, input),\n.gv .gv-status button {\n  padding: 5px 8px;\n  font-size: 12px;\n  max-width: 156px;\n}\n.gv .gv-on,\n.gv .gv-card.marked {\n  background: var(--hover);\n  border-color: var(--leaf);\n  box-shadow: 0 0 0 2px var(--leaf);\n}\n.gv-id,\n.gv-source {\n  overflow-wrap: anywhere;\n}\n.gv-chips {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n}\n.gv-chips > * {\n  padding: 3px 7px;\n  border-radius: 7px;\n  background: var(--hover);\n  font-size: 12px;\n  color: var(--leaf);\n  overflow-wrap: anywhere;\n}\n.gv-record {\n  justify-content: space-between;\n}\n.gv-fields,\n.gv-ranges {\n  display: grid;\n  gap: 10px;\n  grid-template-columns: 1fr 1fr;\n}\n.gv-ranges {\n  grid-template-columns: repeat(4, minmax(0, 1fr));\n  padding: 6px;\n}\n.gv .gv-sessions {\n  border: 1px solid var(--line);\n  border-radius: 10px;\n  max-height: 250px;\n  overflow: auto;\n  padding: 8px 12px;\n  min-width: 0;\n}\n.gv .gv-sessions > div {\n  padding: 5px 0;\n}\n.gv-sessions .gv-row {\n  cursor: pointer;\n  overflow-wrap: anywhere;\n}\n.gv-sessions small {\n  margin-left: auto;\n  flex: none;\n}\n.gv .gv-transfer pre {\n  max-height: 220px;\n  overflow: auto;\n}\n.gv .gv-transfer input:not([type='checkbox']) {\n  flex: 1;\n}\n.gv .gv-transfer .gv-json {\n  font:\n    12px/1.6 ui-monospace,\n    monospace;\n}\n.gv .gv-transfer .gv-row {\n  flex-wrap: wrap;\n}\n.gv .gv-modal footer {\n  flex-wrap: wrap;\n}\n.gv .gv-transfer summary {\n  cursor: pointer;\n}\n.gv .gv-modal:has(.gv-transfer) {\n  width: min(760px, 94vw);\n}\n";
+var style_default = ".gv {\n  --paper: #fff;\n  --bg: #f6f8f6;\n  --ink: #20352f;\n  --line: #dce4df;\n  --dim: #65766f;\n  --leaf: #17654f;\n  --dot: #d6ded9;\n  --hover: #eff5f1;\n  --warn: #96500d;\n  --shadow: 0 3px 12px #1b47330c;\n  position: relative;\n  isolation: isolate;\n  display: flex;\n  flex-direction: column;\n  flex: 1;\n  width: 100%;\n  height: 100%;\n  min-height: 0;\n  min-width: 0;\n  overflow: hidden;\n  font:\n    14px/1.55 system-ui,\n    'Noto Sans CJK SC',\n    sans-serif;\n  color: var(--ink);\n  background: var(--paper);\n  container-type: inline-size;\n}\n.gv * {\n  box-sizing: border-box;\n}\n.gv svg:not(.gv-wires) {\n  width: 16px;\n  height: 16px;\n  flex: none;\n}\n.gv button,\n.gv input,\n.gv textarea,\n.gv select {\n  font: inherit;\n  color: inherit;\n  line-height: 1.45;\n  border: 1px solid var(--line);\n  background: var(--paper);\n  padding: 8px 11px;\n  border-radius: 9px;\n  min-width: 0;\n  max-width: 100%;\n  outline-offset: 2px;\n}\n.gv :focus-visible {\n  outline: 2px solid #509579;\n}\n.gv select {\n  cursor: pointer;\n}\n.gv textarea {\n  resize: vertical;\n  min-height: 56px;\n  line-height: 1.65;\n}\n.gv button,\n.gv b,\n.gv small,\n.gv-label,\n.gv-brand,\n.gv-project,\n.gv-badge,\n.gv-row,\n.gv-top,\n.gv-between,\n.gv-tools,\n.gv footer,\n.gv-alert,\n.gv-notice,\n.gv-finder {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n}\n.gv button {\n  font-weight: 500;\n  font-size: 13px;\n  justify-content: center;\n  cursor: pointer;\n  white-space: nowrap;\n  transition:\n    background 0.13s,\n    border-color 0.13s,\n    box-shadow 0.13s;\n}\n.gv button:hover {\n  background: var(--hover);\n  border-color: #95afa4;\n}\n.gv button:disabled {\n  opacity: 0.45;\n  cursor: default;\n}\n.gv .primary {\n  color: white;\n  background: #17654f;\n  border-color: #17654f;\n}\n.gv .primary:hover {\n  background: #104d3d;\n}\n.gv .danger {\n  background: #a83d3d;\n  color: white;\n}\n.gv h2,\n.gv p,\n.gv pre {\n  margin: 0;\n}\n.gv h2 {\n  font-weight: 650;\n  line-height: 1.4;\n  font-size: 19px;\n  overflow-wrap: anywhere;\n}\n.gv small,\n.gv-muted,\n.gv-counter,\n.gv-file {\n  color: var(--dim);\n  font-size: 12px;\n}\n.gv .gv-muted {\n  font-size: 13px;\n  line-height: 1.65;\n}\n.gv-between {\n  justify-content: space-between;\n}\n.gv-top {\n  height: 66px;\n  flex: none;\n  gap: 9px;\n  border-bottom: 1px solid var(--line);\n  padding: 0 20px;\n}\n.gv-brand {\n  font-weight: 700;\n  font-size: 19px;\n  letter-spacing: -0.6px;\n  gap: 9px;\n  padding-right: 18px;\n  border-right: 1px solid var(--line);\n}\n.gv-brand span,\n.gv-emblem {\n  background: #164e41;\n  color: #d6f7a5;\n  display: grid;\n  place-items: center;\n  border-radius: 10px;\n  width: 32px;\n  height: 32px;\n}\n.gv .gv-brand svg {\n  width: 20px;\n  height: 20px;\n}\n.gv-project {\n  margin-left: 8px;\n  gap: 1px;\n  max-width: 30%;\n}\n.gv-project select {\n  padding: 6px;\n  background: none;\n  border: 0;\n  font-weight: 600;\n}\n.gv-top code {\n  color: var(--dim);\n  font-size: 12px;\n}\n.gv-spacer {\n  flex: 1;\n}\n.gv-body {\n  display: flex;\n  flex: 1;\n  overflow: hidden;\n  min-height: 0;\n}\n.gv-canvas {\n  position: relative;\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  cursor: grab;\n  background-color: var(--bg);\n  background-image: radial-gradient(var(--dot) 1.05px, transparent 1.1px);\n  touch-action: none;\n  user-select: none;\n}\n.gv-canvas:active {\n  cursor: grabbing;\n}\n.gv-layer {\n  position: absolute;\n  left: 0;\n  top: 0;\n  transform-origin: 0 0;\n}\n.gv-wires {\n  position: absolute;\n  overflow: visible;\n  pointer-events: none;\n  left: 0;\n  top: 0;\n}\n.gv-empty {\n  position: absolute;\n  inset: 0;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 18px;\n  cursor: default;\n  pointer-events: none;\n}\n.gv-empty > * {\n  pointer-events: auto;\n}\n.gv-empty h2 {\n  font-size: 22px;\n}\n.gv-empty p {\n  line-height: 1.85;\n  color: var(--dim);\n  text-align: center;\n}\n.gv-emblem {\n  width: 60px;\n  height: 60px;\n  border-radius: 18px;\n  box-shadow: 0 5px 12px #164e4120;\n}\n.gv .gv-emblem svg {\n  height: 34px;\n  width: 34px;\n}\n.gv .gv-card {\n  max-width: none;\n  background: var(--paper);\n  text-align: left;\n  flex-direction: column;\n  align-items: stretch;\n  justify-content: space-between;\n  position: absolute;\n  border-radius: 14px;\n  border: 1px solid var(--line);\n  box-shadow:\n    0 2px 4px #20382f0a,\n    0 6px 18px #20382f06;\n  padding: 14px 16px;\n  cursor: grab;\n  gap: 6px;\n}\n.gv-card:before,\n.gv-card:after {\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  background: var(--paper);\n  border: 1.5px solid #8bac9f;\n  content: '';\n  position: absolute;\n  left: calc(50% - 4px);\n}\n.gv-card:before {\n  top: -5px;\n}\n.gv-card:after {\n  bottom: -5px;\n}\n.gv .gv-card:hover {\n  background: var(--paper);\n  border-color: #72a48e;\n}\n.gv .gv-card.selected {\n  box-shadow:\n    0 0 0 1px var(--leaf),\n    0 0 0 5px #4d937d20,\n    0 6px 20px #0d463215;\n  border-color: var(--leaf);\n}\n.gv-card strong,\n.gv-cardfoot,\n.gv-list span,\n.gv-edge span {\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n.gv-card strong {\n  font-size: 16px;\n  font-weight: 650;\n}\n.gv-cardfoot {\n  color: var(--dim);\n  font-size: 12px;\n  font-weight: 400;\n}\n.gv-badge {\n  gap: 5px;\n  color: var(--tone);\n  background: color-mix(in srgb, var(--tone) 10%, var(--paper));\n  border-radius: 6px;\n  font-size: 12px;\n  padding: 3px 7px;\n  font-weight: 600;\n}\n.gv-note {\n  --tone: #3571ad;\n}\n.gv-skill {\n  --tone: #8152a4;\n}\n.gv-task {\n  --tone: #b16620;\n}\n.gv-snapshot {\n  --tone: #137557;\n}\n.gv-result {\n  --tone: #a24865;\n}\n.gv .gv-badge svg,\n.gv .gv-alert svg,\n.gv small svg {\n  width: 14px;\n  height: 14px;\n}\n.gv-live {\n  color: var(--leaf);\n}\n.gv-live:before {\n  content: '';\n  display: inline-block;\n  width: 7px;\n  height: 7px;\n  background: #30a67f;\n  border-radius: 50%;\n  margin-right: 6px;\n}\n.gv-alert {\n  color: var(--warn);\n}\n.gv-tools,\n.gv-finder,\n.gv-hits {\n  position: absolute;\n  background: var(--paper);\n  box-shadow: var(--shadow);\n  border: 1px solid var(--line);\n  border-radius: 11px;\n  cursor: default;\n  padding: 4px;\n  gap: 2px;\n}\n.gv-tools {\n  left: 20px;\n  bottom: 20px;\n}\n.gv-tools i {\n  width: 1px;\n  height: 16px;\n  background: var(--line);\n}\n.gv .gv-tools button,\n.gv .gv-list,\n.gv .gv-finder button,\n.gv .gv-finder input,\n.gv .gv-switch button {\n  border: 0;\n  background: transparent;\n  padding: 6px 8px;\n}\n.gv .gv-tools button:hover,\n.gv .gv-list:hover,\n.gv .gv-hits button:hover {\n  background: var(--hover);\n}\n.gv-finder {\n  left: 20px;\n  top: 20px;\n  width: 204px;\n  padding: 3px 10px;\n  color: var(--dim);\n}\n.gv .gv-finder input {\n  font-size: 13px;\n  outline: none;\n  width: 100%;\n}\n.gv-hits {\n  left: 0;\n  top: 45px;\n  width: 240px;\n  max-height: 270px;\n  overflow: auto;\n}\n.gv .gv-hits button {\n  width: 100%;\n  justify-content: space-between;\n  white-space: normal;\n  overflow-wrap: anywhere;\n}\n.gv-counter {\n  position: absolute;\n  right: 20px;\n  bottom: 32px;\n  pointer-events: none;\n}\n.gv-info {\n  flex: none;\n  display: flex;\n  flex-direction: column;\n  gap: 14px;\n  width: 312px;\n  padding: 22px 20px 0;\n  overflow: auto;\n  border-left: 1px solid var(--line);\n  background: var(--paper);\n}\n.gv-info > * {\n  flex: none;\n}\n.gv-copy {\n  max-height: 192px;\n  overflow: auto;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  font-size: 13px;\n  line-height: 1.8;\n}\n.gv-wide {\n  width: 100%;\n}\n.gv-actions button:not(:last-child),\n.gv-bottom .gv-row button {\n  flex: 1;\n}\n.gv-block {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding-top: 14px;\n  border-top: 1px solid var(--line);\n}\n.gv-block b,\n.gv-between b {\n  font-size: 13px;\n  font-weight: 600;\n}\n.gv .gv-list {\n  width: 100%;\n  justify-content: flex-start;\n}\n.gv-list small,\n.gv-list svg {\n  margin-left: auto;\n  flex: none;\n}\n.gv-list small + svg {\n  margin: 0;\n}\n.gv-file {\n  overflow-wrap: anywhere;\n}\n.gv-session {\n  gap: 3px;\n}\n.gv .gv-session button:last-child {\n  padding: 6px;\n}\n.gv-bottom {\n  margin-top: auto;\n  display: grid;\n  gap: 9px;\n  position: sticky;\n  bottom: 0;\n  background: var(--paper);\n  padding: 16px 0 20px;\n  border-top: 1px solid var(--line);\n}\n.gv-bottom .primary {\n  padding: 11px;\n}\n.gv-modal::backdrop {\n  background: #10261e54;\n  backdrop-filter: blur(2px);\n}\n.gv .gv-modal {\n  position: fixed;\n  inset: 0;\n  margin: auto;\n  padding: 0;\n  border: none;\n  color: var(--ink);\n  width: min(570px, 94vw);\n  display: flex;\n  flex-direction: column;\n  max-height: 90vh;\n  background: var(--paper);\n  border-radius: 18px;\n  box-shadow: 0 16px 60px #071c1430;\n  overflow: hidden;\n}\n.gv-modal header,\n.gv-modal footer {\n  padding: 15px 22px;\n  flex: none;\n}\n.gv-modal header {\n  border-bottom: 1px solid var(--line);\n}\n.gv-modal footer {\n  justify-content: flex-end;\n  border-top: 1px solid var(--line);\n  gap: 10px;\n}\n.gv-scroll {\n  padding: 19px 23px;\n  overflow: auto;\n  overflow-wrap: anywhere;\n}\n.gv-scroll > * + * {\n  margin-top: 14px;\n}\n.gv label,\n.gv-label {\n  font-size: 13px;\n  font-weight: 600;\n}\n.gv label:not(.gv-row) {\n  display: block;\n}\n.gv label input:not([type='checkbox']),\n.gv label textarea,\n.gv-scroll > select {\n  margin-top: 6px;\n  display: block;\n  width: 100%;\n  font-size: 14px;\n  font-weight: 400;\n}\n.gv .gv-scroll > select {\n  margin-top: 10px;\n}\n.gv .gv-edge {\n  margin-top: 7px;\n  font-size: 12px;\n}\n.gv-edge span {\n  flex: 1;\n}\n.gv .gv-edge button,\n.gv .gv-edge select {\n  padding: 6px;\n}\n.gv .gv-switch {\n  display: flex;\n  gap: 4px;\n  background: var(--bg);\n  border-radius: 10px;\n  padding: 4px;\n}\n.gv .gv-switch button {\n  flex: 1;\n}\n.gv .gv-switch [aria-pressed='true'] {\n  background: var(--paper);\n  color: var(--leaf);\n  box-shadow: var(--shadow);\n  font-weight: 600;\n}\n.gv-warning,\n.gv-error {\n  background: #fff4df;\n  color: #98500a;\n  border-radius: 9px;\n  font-size: 13px;\n  line-height: 1.6;\n  padding: 9px 12px;\n  overflow-wrap: anywhere;\n}\n.gv pre {\n  background: var(--bg);\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  padding: 14px;\n  border-radius: 10px;\n  font:\n    13px/1.7 ui-monospace,\n    monospace;\n  max-height: none;\n}\n.gv-notice {\n  position: fixed;\n  bottom: 28px;\n  left: 50%;\n  transform: translateX(-50%);\n  z-index: 30;\n  max-width: 84vw;\n  border-radius: 12px;\n  padding: 10px 16px;\n  color: white;\n  background: #7b3f2d;\n  box-shadow: var(--shadow);\n  overflow-wrap: anywhere;\n}\n.gv .gv-notice button {\n  background: transparent;\n  border: 0;\n  padding: 4px;\n}\n.gv-spin {\n  animation: grove-spin 1.25s linear infinite;\n}\n@keyframes grove-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n@container (max-width:810px) {\n  .gv-info {\n    width: 263px;\n    padding: 16px 12px 0;\n  }\n  .gv-counter,\n  .gv-top code {\n    display: none;\n  }\n  .gv-top {\n    padding: 0 10px;\n    gap: 5px;\n  }\n  .gv-brand {\n    padding-right: 10px;\n  }\n  .gv .gv-top button {\n    padding: 8px;\n  }\n  .gv-project {\n    margin-left: 0;\n    max-width: 23%;\n  }\n  .gv-tools,\n  .gv-finder {\n    left: 10px;\n  }\n}\n@container (max-width:610px) {\n  .gv-body {\n    flex-direction: column;\n  }\n  .gv-info {\n    width: 100%;\n    height: 46%;\n    border-left: 0;\n    border-top: 1px solid var(--line);\n  }\n  .gv-bottom {\n    position: static;\n  }\n  .gv-top {\n    height: auto;\n    flex-wrap: wrap;\n    padding: 7px;\n  }\n  .gv-brand {\n    font-size: 0;\n    gap: 0;\n  }\n  .gv-project {\n    max-width: 35%;\n  }\n  .gv-tools {\n    bottom: 6px;\n  }\n  .gv-finder {\n    top: 6px;\n  }\n  .gv-empty h2 {\n    font-size: 18px;\n  }\n  .gv-empty {\n    gap: 9px;\n  }\n}\n@media (prefers-color-scheme: dark) {\n  .gv {\n    --paper: #202725;\n    --bg: #171e1c;\n    --ink: #e7f1ed;\n    --line: #37433e;\n    --dim: #a4b6ad;\n    --leaf: #78ceb0;\n    --dot: #35433e;\n    --hover: #2a3833;\n    --warn: #ffbd6a;\n  }\n  .gv-note {\n    --tone: #92bff3;\n  }\n  .gv-skill {\n    --tone: #dbacff;\n  }\n  .gv-task {\n    --tone: #fac283;\n  }\n  .gv-snapshot {\n    --tone: #8ad7b5;\n  }\n  .gv-result {\n    --tone: #f9a6c0;\n  }\n}\n\n.gv-extract {\n  background: var(--bg);\n  border-radius: 10px;\n  padding: 10px 12px;\n}\n.gv-extract summary {\n  cursor: pointer;\n  color: var(--leaf);\n  font-weight: 600;\n}\n.gv .gv-extract textarea {\n  width: 100%;\n  margin: 10px 0;\n}\n.gv-extract p {\n  padding-top: 8px;\n}\n.gv .gv-top {\n  flex-wrap: wrap;\n  height: auto;\n  min-height: 66px;\n  padding-block: 9px;\n}\n.gv.gv-tab {\n  height: calc(\n    var(--dsh-conversation-viewport-height, 78vh) - var(--dsh-composer-height, 130px) - 12px\n  );\n  min-height: 410px;\n}\n\n.gv .gv-choose {\n  width: 100%;\n  justify-content: flex-start;\n  gap: 12px;\n  padding: 12px 15px;\n  text-align: left;\n  white-space: normal;\n}\n.gv .gv-choose span {\n  flex: 1;\n}\n.gv .gv-choose small {\n  font-weight: 400;\n  margin-top: 3px;\n}\n.gv-issues {\n  position: absolute;\n  z-index: 8;\n  top: 14px;\n  right: 16px;\n  max-width: min(520px, 60%);\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 7px;\n  padding: 10px 13px;\n  border: 1px solid #e7b96f;\n  border-radius: 10px;\n  background: #fff5df;\n  color: #7b4a0b;\n  box-shadow: var(--shadow);\n  font-size: 12px;\n}\n.gv-issues b {\n  font-size: 13px;\n}\n.gv-issues button {\n  padding: 4px 8px;\n  margin-left: auto;\n}\n.gv-management,\n.gv-status {\n  padding: 9px 18px;\n  background: var(--bg);\n  border-bottom: 1px solid var(--line);\n  font-size: 12px;\n  flex: none;\n}\n.gv-management {\n  max-height: 30%;\n  overflow: auto;\n}\n.gv-management .gv-row,\n.gv-status {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 7px;\n}\n.gv-status {\n  color: var(--warn);\n  justify-content: space-between;\n}\n.gv-management .gv-row + .gv-row {\n  margin-top: 7px;\n}\n.gv .gv-management :is(button, select, input),\n.gv .gv-status button {\n  padding: 5px 8px;\n  font-size: 12px;\n  max-width: 156px;\n}\n.gv .gv-on,\n.gv .gv-card.marked {\n  background: var(--hover);\n  border-color: var(--leaf);\n  box-shadow: 0 0 0 2px var(--leaf);\n}\n.gv-id,\n.gv-source {\n  overflow-wrap: anywhere;\n}\n.gv-chips {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n}\n.gv-chips > * {\n  padding: 3px 7px;\n  border-radius: 7px;\n  background: var(--hover);\n  font-size: 12px;\n  color: var(--leaf);\n  overflow-wrap: anywhere;\n}\n.gv-record {\n  justify-content: space-between;\n}\n.gv .gv-suggestion {\n  border-bottom: 1px solid var(--line);\n  padding: 9px 0;\n  cursor: pointer;\n  overflow-wrap: anywhere;\n}\n.gv .gv-suggestion small {\n  display: block;\n  margin-top: 3px;\n}\n.gv-fields,\n.gv-ranges {\n  display: grid;\n  gap: 10px;\n  grid-template-columns: 1fr 1fr;\n}\n.gv-ranges {\n  grid-template-columns: repeat(4, minmax(0, 1fr));\n  padding: 6px;\n}\n.gv .gv-sessions {\n  border: 1px solid var(--line);\n  border-radius: 10px;\n  max-height: 250px;\n  overflow: auto;\n  padding: 8px 12px;\n  min-width: 0;\n}\n.gv .gv-sessions > div {\n  padding: 5px 0;\n}\n.gv-sessions .gv-row {\n  cursor: pointer;\n  overflow-wrap: anywhere;\n}\n.gv-sessions small {\n  margin-left: auto;\n  flex: none;\n}\n.gv .gv-transfer pre {\n  max-height: 220px;\n  overflow: auto;\n}\n.gv .gv-transfer input:not([type='checkbox']) {\n  flex: 1;\n}\n.gv .gv-transfer .gv-json {\n  font:\n    12px/1.6 ui-monospace,\n    monospace;\n}\n.gv .gv-transfer .gv-row {\n  flex-wrap: wrap;\n}\n.gv .gv-modal footer {\n  flex-wrap: wrap;\n}\n.gv .gv-transfer summary {\n  cursor: pointer;\n}\n.gv .gv-modal:has(.gv-transfer) {\n  width: min(760px, 94vw);\n}\n";
 
 // src/client.tsx
 var import_jsx_runtime5 = require("react/jsx-runtime");
@@ -8217,13 +8321,15 @@ function download(name, content) {
 var storageKey = "grove.workspace";
 var blank = () => ({ graph: newGraph(), head: "", changes: {}, issues: [] });
 function Grove({ api, origin }) {
-  const [spaces, setSpaces] = (0, import_react7.useState)([]), [project, setProject] = (0, import_react7.useState)(""), [state, update] = (0, import_react7.useState)(blank);
-  const [selected, select] = (0, import_react7.useState)(""), [busy, wait] = (0, import_react7.useState)(false), [notice, message] = (0, import_react7.useState)(""), [draft, edit] = (0, import_react7.useState)(), [request, ask] = (0, import_react7.useState)(""), [panel, show] = (0, import_react7.useState)(), [recenter, fit] = (0, import_react7.useState)(0);
-  const [incoming, setIncoming] = (0, import_react7.useState)(), [external, alertRev] = (0, import_react7.useState)(), [editKey, bump] = (0, import_react7.useState)(0);
-  const [filters, filter] = (0, import_react7.useState)(emptyFilters), [marked, mark] = (0, import_react7.useState)([]), [folded, fold] = (0, import_react7.useState)([]), [cascade, setCascade] = (0, import_react7.useState)(false), [restore, setRestore] = (0, import_react7.useState)();
-  const [manage, setManage] = (0, import_react7.useState)(false);
-  const input = (0, import_react7.useRef)(null), graphInput = (0, import_react7.useRef)(null), lock = (0, import_react7.useRef)(false);
-  const catalog = (0, import_react7.useSyncExternalStore)(api.subscribe, api.snapshot);
+  const [spaces, setSpaces] = (0, import_react8.useState)([]), [project, setProject] = (0, import_react8.useState)(""), [state, update] = (0, import_react8.useState)(blank);
+  const [selected, select] = (0, import_react8.useState)(""), [busy, wait] = (0, import_react8.useState)(false), [notice, message] = (0, import_react8.useState)(""), [draft, edit] = (0, import_react8.useState)(), [request, ask] = (0, import_react8.useState)(""), [panel, show] = (0, import_react8.useState)(), [recenter, fit] = (0, import_react8.useState)(0);
+  const [incoming, setIncoming] = (0, import_react8.useState)(), [external, alertRev] = (0, import_react8.useState)(), [editKey, bump] = (0, import_react8.useState)(0);
+  const [filters, filter] = (0, import_react8.useState)(emptyFilters), [marked, mark] = (0, import_react8.useState)([]), [folded, fold] = (0, import_react8.useState)([]), [cascade, setCascade] = (0, import_react8.useState)(false), [restore, setRestore] = (0, import_react8.useState)();
+  const [manage, setManage] = (0, import_react8.useState)(false);
+  const [suggestions, propose] = (0, import_react8.useState)([]);
+  const [accepted, accept] = (0, import_react8.useState)([]);
+  const input = (0, import_react8.useRef)(null), graphInput = (0, import_react8.useRef)(null), lock = (0, import_react8.useRef)(false);
+  const catalog = (0, import_react8.useSyncExternalStore)(api.subscribe, api.snapshot);
   const active = new Set(
     Object.entries(catalog.byId).filter(([, s]) => s.running).map(([id]) => id)
   );
@@ -8281,10 +8387,10 @@ function Grove({ api, origin }) {
       if (project !== w.id) fit((x) => x + 1);
     });
   }
-  (0, import_react7.useEffect)(() => {
+  (0, import_react8.useEffect)(() => {
     void refresh(origin ? "" : localStorage.getItem(storageKey) ?? "");
   }, []);
-  (0, import_react7.useEffect)(() => {
+  (0, import_react8.useEffect)(() => {
     if (!project) return;
     let dead = false, checking = false;
     async function check() {
@@ -8335,9 +8441,11 @@ function Grove({ api, origin }) {
     alertRev(void 0);
     if (["remove", "batch", "undo", "repair"].includes(action.type)) {
       resetView();
-      if (!data.graph.nodes.some((v) => v.id === selected)) choose(data.graph.nodes.at(-1)?.id ?? "");
+      if (!data.graph.nodes.some((v) => v.id === selected))
+        choose(data.graph.nodes.at(-1)?.id ?? "");
     }
-    if (action.type === "create" || action.type === "delete") choose(data.graph.nodes.at(-1)?.id ?? "");
+    if (action.type === "create" || action.type === "delete")
+      choose(data.graph.nodes.at(-1)?.id ?? "");
     if (action.type === "move" && Object.keys(action.positions).length > 1) fit((i) => i + 1);
   }
   const runChange = (action) => guarded(async () => {
@@ -8416,6 +8524,25 @@ function Grove({ api, origin }) {
   function transfer(text) {
     setIncoming(text);
     show("transfer");
+  }
+  function previewMetadata() {
+    void guarded(async () => {
+      const result = await api.migrate(project, graph.rev, marked.length ? marked : void 0);
+      if (!result.suggestions.length) return message("\u6240\u9009\u8303\u56F4\u5DF2\u6709\u5206\u7EC4\u548C\u6807\u7B7E\uFF0C\u65E0\u9700\u8865\u5168\u3002");
+      propose(result.suggestions);
+      accept(result.suggestions.map((s) => s.id));
+      show("migrate");
+    });
+  }
+  function applyMetadata() {
+    void guarded(async () => {
+      const result = await api.migrate(project, graph.rev, accepted, false);
+      update(await api.read(project));
+      alertRev(void 0);
+      resetView();
+      show(void 0);
+      message(`\u5DF2\u8865\u5168 ${result.suggestions.length} \u4E2A\u8282\u70B9 \xB7 \u5907\u4EFD #${result.backup}`);
+    });
   }
   const importWholeGraph = (file) => guarded(async () => {
     if (file.size > 60 * 1024 * 1024) throw Error("\u6587\u4EF6\u8FC7\u5927\uFF0C\u8BF7\u4F7F\u7528 CLI");
@@ -8566,6 +8693,7 @@ function Grove({ api, origin }) {
         reset: resetView,
         busy,
         runAction: runChange,
+        migrate: previewMetadata,
         remove: () => {
           setCascade(false);
           show("remove");
@@ -8912,10 +9040,68 @@ function Grove({ api, origin }) {
       ] }),
       notice && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { className: "gv-error", children: notice })
     ] }),
+    panel === "migrate" && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(Modal, { title: "\u9884\u89C8\u5206\u7EC4\u548C\u6807\u7B7E", close, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "gv-scroll", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { children: "\u6839\u636E\u7B2C\u4E00\u6761\u4E0A\u6E38\u5206\u652F\u3001\u6807\u9898\u548C\u6458\u8981\u751F\u6210\u5EFA\u8BAE\u3002\u53EA\u8865\u7A7A\u5B57\u6BB5\uFF0C\u786E\u8BA4\u524D\u53EF\u53D6\u6D88\u52FE\u9009\u3002\u5199\u5165\u540E\u53EF\u4ECE\u5386\u53F2\u64A4\u9500\u3002" }),
+        /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "gv-row", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("button", { onClick: () => accept(suggestions.map((s) => s.id)), children: "\u5168\u9009" }),
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("button", { onClick: () => accept([]), children: "\u6E05\u7A7A" }),
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("small", { children: [
+            "\u5DF2\u9009 ",
+            accepted.length,
+            " / ",
+            suggestions.length,
+            " \xB7 \u7248\u672C ",
+            graph.rev
+          ] })
+        ] }),
+        suggestions.map((s) => {
+          const node = graph.nodes.find((n2) => n2.id === s.id);
+          return /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("label", { className: "gv-row gv-suggestion", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+              "input",
+              {
+                type: "checkbox",
+                disabled: busy,
+                checked: accepted.includes(s.id),
+                onChange: (e) => accept(
+                  e.target.checked ? [...accepted, s.id] : accepted.filter((id) => id !== s.id)
+                )
+              }
+            ),
+            /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("span", { children: [
+              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("strong", { children: displayName(graph, node) }),
+              /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("small", { children: [s.group && `\u5206\u7EC4\uFF1A${s.group}`, s.tags && `\u6807\u7B7E\uFF1A${s.tags.join("\u3001")}`].filter(Boolean).join(" \xB7 ") })
+            ] })
+          ] }, s.id);
+        })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("footer", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("button", { disabled: busy, onClick: close, children: "\u53D6\u6D88" }),
+        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+          "button",
+          {
+            className: "primary",
+            disabled: busy || !accepted.length || external !== void 0,
+            onClick: applyMetadata,
+            children: "\u786E\u8BA4\u8865\u5168"
+          }
+        )
+      ] }),
+      external !== void 0 && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { className: "gv-error", children: "\u753B\u5E03\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u5173\u95ED\u540E\u8F7D\u5165\u6700\u65B0\u7248\u672C\u518D\u9884\u89C8\u3002" }),
+      notice && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { className: "gv-error", role: "alert", children: notice })
+    ] }),
     panel === "remove" && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(Modal, { title: "\u6279\u91CF\u5220\u9664", close, children: [
       /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "gv-scroll", children: [
         /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("label", { className: "gv-row", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("input", { type: "checkbox", checked: cascade, onChange: (e) => setCascade(e.target.checked) }),
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
+            "input",
+            {
+              type: "checkbox",
+              checked: cascade,
+              onChange: (e) => setCascade(e.target.checked)
+            }
+          ),
           "\u7EA7\u8054\u5220\u9664\u4E0B\u6E38\u53CA\u5173\u8054\u7684\u65B0\u7248\u672C\uFF08\u5305\u62EC\u5171\u4EAB\u8282\u70B9\uFF09"
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("p", { children: [
@@ -8995,6 +9181,7 @@ function Grove({ api, origin }) {
               remove: "\u5220\u9664",
               delete: "\u5220\u9664",
               batch: "\u6279\u91CF\u4FEE\u6539",
+              migrate: "\u8865\u5168\u5206\u7EC4\u548C\u6807\u7B7E",
               move: "\u5E03\u5C40",
               repair: "\u4FEE\u590D",
               undo: "\u6062\u590D",

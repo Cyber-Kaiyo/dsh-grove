@@ -14,24 +14,88 @@ import {
 import { validateGraph, record, isId } from './validation.ts'
 import { isDeepStrictEqual } from 'node:util'
 export type ImportOptions = { mode?: 'merge' | 'replace'; autoLayout?: boolean }
-export type ImportReport = Validation & {
-  added: number
-  replaced: number
-  removed: number
-  skipped: number
-  diff: string[]
-  valid: boolean
-  bytes: number
+export type ImportReport = Validation &
+  ReturnType<typeof graphDiff> & {
+    valid: boolean
+    bytes: number
+  }
+export function graphDiff(before: Graph, after: Graph, touched?: Set<string>) {
+  const old = new Map(before.nodes.map((n) => [n.id, n]))
+  const ids: string[] = [],
+    diff: string[] = []
+  let added = 0,
+    replaced = 0,
+    skipped = 0
+  for (const n of after.nodes) {
+    const prev = old.get(n.id)
+    old.delete(n.id)
+    if (prev && isDeepStrictEqual(prev, n)) {
+      if (!touched || touched.has(n.id)) skipped++
+      continue
+    }
+    if (prev) replaced++
+    else added++
+    ids.push(n.id)
+    diff.push(`${prev ? '~' : '+'} ${n.title} [${n.id}]`)
+  }
+  for (const [id, n] of old) {
+    ids.push(id)
+    diff.push(`− ${n.title} [${id}]`)
+  }
+  return { added, replaced, skipped, removed: old.size, ids, diff }
 }
 export function exportGraph(graph: Graph, format: 'json' | 'markdown' = 'json') {
   const json = JSON.stringify(graph, null, 2) + '\n'
   if (format === 'json') return json
   if (format !== 'markdown') throw Error('仅支持 json 或 markdown')
-  const sections = graph.nodes.map(
-    (n) =>
-      `## ${n.title} · ${labels[n.kind]}\n\nID: ${n.id} · v${n.version} · 上游：${n.parents.map((p) => p.from).join('、') || '无'}\n\n${n.summary ? n.summary + '\n\n' : ''}${n.text}`,
-  )
-  return `# Grove 知识树 · ${graph.nodes.length} 个节点\n\n${sections.join('\n\n')}\n\n## 可重新导入的数据\n\n<!-- grove-graph-v1 -->\n\`\`\`json\n${json}\`\`\`\n`
+  const children = new Map<string, Node[]>()
+  const remaining = new Map(graph.nodes.map((n) => [n.id, n.parents.length]))
+  for (const node of graph.nodes)
+    for (const { from } of node.parents) {
+      const list = children.get(from) ?? []
+      list.push(node)
+      children.set(from, list)
+    }
+  const sections: string[] = [],
+    toc: string[] = []
+  const links = new Map<string, string>()
+  const plain = (text: string) => text.replace(/[\\`*_[\]<>#~|]/g, '\\$&')
+  // A shared child appears exactly once below its last visited parent.
+  // At that point every dependency has an anchor, even for unordered input.
+  function visit(n: Node, depth: number) {
+    const anchor = `grove-${toc.length + 1}`
+    const link = `[${plain(n.title)}](#${anchor})`
+    links.set(n.id, link)
+    toc.push(`${'  '.repeat(depth)}- ${link} · ${labels[n.kind]}`)
+    const parents = n.parents.map(
+      (p) => `${links.get(p.from)}（${{ full: '全文', summary: '摘要', off: '暂停' }[p.mode]}）`,
+    )
+    const meta = [
+      `ID: ${plain(n.id)}`,
+      `v${n.version}`,
+      n.group && `分组：${plain(n.group)}`,
+      n.tags?.length && `标签：${n.tags.map(plain).join('、')}`,
+    ]
+    sections.push(
+      [
+        `<a id="${anchor}"></a>`,
+        `${'#'.repeat(Math.min(6, depth + 2))} ${plain(n.title)} · ${labels[n.kind]}`,
+        meta.filter(Boolean).join(' · '),
+        parents.length && `上游：${parents.join('、')}`,
+        n.summary && n.summary !== n.text && `> ${n.summary.replace(/\n/g, '\n> ')}`,
+        n.text,
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+    )
+    for (const child of children.get(n.id) ?? []) {
+      const count = remaining.get(child.id)! - 1
+      remaining.set(child.id, count)
+      if (!count) visit(child, depth + 1)
+    }
+  }
+  for (const root of graph.nodes) if (!root.parents.length) visit(root, 0)
+  return `# Grove 知识树 · ${graph.nodes.length} 个节点\n\n## 目录\n\n${toc.join('\n') || '暂无节点'}\n\n${sections.join('\n\n')}\n\n## 附录\n\n<details>\n<summary>展开可重新导入的完整 JSON</summary>\n\n<!-- grove-graph-v1 -->\n\n\`\`\`json\n${json}\`\`\`\n\n</details>\n`
 }
 export function parseInput(text: string): unknown {
   if (typeof text !== 'string' || !text.trim()) throw Error('请提供图文档')
@@ -50,7 +114,11 @@ export function checkCapacity(graph: Graph, previous?: Graph) {
   if (graph.nodes.length > limitNodes && (!previous || graph.nodes.length >= previous.nodes.length))
     issues.push({ level: 'error', code: 'node_limit', message: '每个工作区最多 500 个节点' })
   if (bytes > limitBytes && (!previous || bytes >= Buffer.byteLength(JSON.stringify(previous))))
-    issues.push({ level: 'error', code: 'size_limit', message: '画布超过 16 MiB，仅允许继续减小体积' })
+    issues.push({
+      level: 'error',
+      code: 'size_limit',
+      message: '画布超过 16 MiB，仅允许继续减小体积',
+    })
   return { bytes, issues }
 }
 function stableId(item: Record<string, unknown>) {
@@ -67,8 +135,7 @@ export function importGraph(
   existing: Graph = newGraph(),
   options: ImportOptions = {},
 ): ImportReport {
-  const issues: GraphIssue[] = [],
-    diff: string[] = []
+  const issues: GraphIssue[] = []
   const error = (code: string, message: string) => issues.push({ level: 'error', code, message })
   let source: unknown
   try {
@@ -96,7 +163,10 @@ export function importGraph(
     }
     const id = n.id === undefined ? stableId(n) : n.id
     if (!isId(id) || seen.has(id)) {
-      error('duplicate_id', `第 ${i + 1} 个节点 ID 无效或重复：${typeof id === 'string' ? id : '?'} `)
+      error(
+        'duplicate_id',
+        `第 ${i + 1} 个节点 ID 无效或重复：${typeof id === 'string' ? id : '?'} `,
+      )
       continue
     }
     seen.add(id)
@@ -138,10 +208,6 @@ export function importGraph(
     nodes: after.size > limitNodes ? [] : [...after.values()],
   })
   issues.push(...bad)
-  let added = 0,
-    replaced = 0,
-    skipped = 0,
-    removed = 0
   if (!issues.length) {
     const order = layout(graph)
     const pinned = graph.nodes.filter((n) => !place.has(n.id))
@@ -149,14 +215,23 @@ export function importGraph(
       if (options.autoLayout || place.has(n.id)) {
         Object.assign(n, order[n.id])
         if (!options.autoLayout) {
-          while (pinned.some((m) => Math.abs(m.x - n.x) < 240 && Math.abs(m.y - n.y) < 132)) n.x += 264
+          while (pinned.some((m) => Math.abs(m.x - n.x) < 240 && Math.abs(m.y - n.y) < 132))
+            n.x += 264
           pinned.push(n)
         }
       }
       const old = before.get(n.id)
       if (old && !isDeepStrictEqual(old, n)) {
         const unchanged = isDeepStrictEqual(
-          { ...old, x: n.x, y: n.y, runs: n.runs, group: n.group, tags: n.tags, version: n.version },
+          {
+            ...old,
+            x: n.x,
+            y: n.y,
+            runs: n.runs,
+            group: n.group,
+            tags: n.tags,
+            version: n.version,
+          },
           { ...n, group: n.group, tags: n.tags },
         )
         if (old.frozen && (!unchanged || n.version !== old.version))
@@ -185,21 +260,6 @@ export function importGraph(
     } catch (e) {
       error('size_limit', e instanceof Error ? e.message : '快照过大')
     }
-    for (const n of graph.nodes) {
-      const prev = before.get(n.id)
-      if (!prev) {
-        added++
-        diff.push(`+ ${n.title} [${n.id}]`)
-      } else if (!isDeepStrictEqual(n, prev)) {
-        replaced++
-        diff.push(`~ ${n.title} [${n.id}]`)
-      } else if (seen.has(n.id)) skipped++
-    }
-    for (const [id, n] of before)
-      if (!index.has(id)) {
-        removed++
-        diff.push(`− ${n.title} [${id}]`)
-      }
   }
   const cap = checkCapacity({ ...graph, rev: existing.rev + 1 })
   issues.push(...cap.issues)
@@ -208,11 +268,7 @@ export function importGraph(
     issues,
     valid: !issues.length,
     bytes: cap.bytes,
-    added,
-    replaced,
-    removed,
-    skipped,
-    diff,
+    ...graphDiff(existing, issues.length ? existing : graph, seen),
   }
 }
 export function validateSerialized(text: string): Validation {

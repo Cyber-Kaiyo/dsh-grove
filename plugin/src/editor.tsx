@@ -1,11 +1,4 @@
-import {
-  useLayoutEffect,
-  useRef,
-  useEffect,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from 'react'
+import { useLayoutEffect, useRef, useEffect, useState, type ReactNode } from 'react'
 import { ArrowUp, Check, MessageSquareText, Plus, Trash2, X } from 'lucide-react'
 import {
   checkParents,
@@ -21,6 +14,7 @@ import {
 } from './graph.ts'
 import { generate, sourceText, splitHistory, instruction as defaultInstruction } from './drafts.ts'
 import type { Bridge, Reply } from './bridge.ts'
+import { useSessions } from './use-sessions.ts'
 export function Modal({
   title,
   close,
@@ -133,7 +127,14 @@ export function Editor({
       return false
     }
   })
-  const catalog = useSyncExternalStore(api.subscribe, api.snapshot).byId
+  const [browse, setBrowse] = useState(!!sid)
+  const {
+    live: catalog,
+    ids,
+    title,
+    info,
+    error: directoryError,
+  } = useSessions(api, workspace, browse)
   const [extracting, track] = useState(false)
   const [instruction, customize] = useState(defaultInstruction)
   const [draftSession, setDraftSession] = useState('')
@@ -213,17 +214,20 @@ export function Editor({
         </div>
         <select
           aria-label="选择会话"
+          onFocus={() => setBrowse(true)}
           disabled={extracting}
           value={sid}
           onChange={(e) => choose(e.target.value)}
         >
           <option value="">手动填写</option>
-          {workspace.sessionIds.map((id) => (
-            <option key={id} value={id}>
-              {catalog[id]?.displayTitle || catalog[id]?.title || id}
+          {ids.map((id) => (
+            <option key={id} value={id} disabled={info.get(id)?.unavailable}>
+              {info.get(id)?.archived && '已归档 · '}
+              {title(id)}
             </option>
           ))}
         </select>
+        {directoryError && <small>{directoryError}</small>}
         {sid && (
           <details className="gv-extract">
             <summary>用 AI 提炼整个会话</summary>
@@ -260,7 +264,17 @@ export function Editor({
               if (r)
                 patch({
                   text: r.text,
-                  sources: [{ session: sid, first: r.seq, last: r.seq, firstTurn: 0, lastTurn: 0 }],
+                  sources: [
+                    {
+                      session: sid,
+                      title: title(sid),
+                      parent: r.parent,
+                      first: r.seq,
+                      last: r.seq,
+                      firstTurn: r.turn,
+                      lastTurn: r.turn,
+                    },
+                  ],
                 })
             }}
           >
@@ -358,7 +372,9 @@ export function Editor({
             patch({ parents: [...form.parents, { from: e.target.value, mode: 'full' }] })
           }
         >
-          <option value="">{available.length ? '选择知识、分支或 Skill…' : '没有其他可用节点'}</option>
+          <option value="">
+            {available.length ? '选择知识、分支或 Skill…' : '没有其他可用节点'}
+          </option>
           {available.map((n) => (
             <option key={n.id} value={n.id}>
               {labels[n.kind]} · {displayName(graph, n)}

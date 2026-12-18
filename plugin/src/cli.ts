@@ -5,12 +5,13 @@ import { parseArgs } from 'node:util'
 import { Store } from './store.ts'
 import { checkCapacity, importGraph } from './codec.ts'
 import { newGraph } from './graph.ts'
-const help = `grove validate|export|import|history|restore [--project PATH] [--db FILE]
+const help = `grove validate|export|import|history|restore|migrate [--project PATH] [--db FILE]
   validate [--input FILE|-]   Check a document or the stored graph
   export [--format json|markdown] [--output FILE] [--raw] [--backup ID]
   import --input FILE|- [--dry-run] [--rev N] [--layout] [--replace]
   history                     List the last 30 pre-write backups
-  restore --backup ID --rev N Restore this project's backup as a new revision
+  restore --backup ID [--dry-run | --rev N]  Preview or restore a backup
+  migrate [--dry-run | --rev N]  Suggest or fill missing groups and tags
   Default project: current directory. Default profile: DSH_PROFILE_DIR or DSH_HOME/profiles/web.`
 function main() {
   const { values: v, positionals } = parseArgs({
@@ -35,9 +36,13 @@ function main() {
     console.log(help)
     return
   }
-  if (positionals.length !== 1 || !['import', 'export', 'validate', 'history', 'restore'].includes(cmd))
+  if (
+    positionals.length !== 1 ||
+    !['import', 'export', 'validate', 'history', 'restore', 'migrate'].includes(cmd)
+  )
     throw Error(help)
-  if (v.format && !['json', 'markdown', 'md'].includes(v.format)) throw Error('format: json / markdown')
+  if (v.format && !['json', 'markdown', 'md'].includes(v.format))
+    throw Error('format: json / markdown')
   const db = resolve(
     v.db ??
       join(
@@ -63,11 +68,12 @@ function main() {
   }
   const dry = !!v['dry-run'] || cmd === 'validate'
   if (cmd === 'import' && input === undefined) throw Error('请用 --input 提供导入文档')
-  if (v['dry-run'] && !['import', 'validate'].includes(cmd)) throw Error('--dry-run 只适用于导入或校验')
+  if (v['dry-run'] && !['import', 'validate', 'restore', 'migrate'].includes(cmd))
+    throw Error('当前操作不支持 --dry-run')
   const empty = !existsSync(db)
   if (empty && cmd !== 'import' && !(cmd === 'validate' && input !== undefined))
     throw Error('没有找到图数据库，请检查 --db')
-  const writable = cmd === 'restore' || (cmd === 'import' && !dry)
+  const writable = ['restore', 'import', 'migrate'].includes(cmd) && !dry
   if (empty && writable) {
     const preview = importGraph(input!, newGraph())
     if (!preview.valid) {
@@ -86,10 +92,13 @@ function main() {
         print({ rev: base.graph.rev, history: store.history(ws) })
         return
       }
-      if (cmd === 'restore') {
-        if (rev === undefined || backup === undefined) throw Error('restore 需要 --backup 和 --rev')
-        const result = await store.change(ws, rev, { type: 'undo', backup })
-        print({ rev: result.rev, nodes: result.nodes.length })
+      if (cmd === 'restore' || cmd === 'migrate') {
+        if (!dry && rev === undefined) throw Error(`${cmd} 需要 --dry-run 预览或提供 --rev`)
+        print(
+          cmd === 'restore'
+            ? store.restore(ws, { rev, backup, dryRun: dry })
+            : store.migrate(ws, { rev, dryRun: dry }),
+        )
         return
       }
       if (cmd === 'export') {
@@ -98,13 +107,19 @@ function main() {
             ? store.original(ws, backup)
             : store.export(ws, v.format === 'md' || v.format === 'markdown' ? 'markdown' : 'json')
                 .document
-        if (v.output && v.output !== '-') writeFileSync(v.output, document, { mode: 0o600, flag: 'wx' })
+        if (v.output && v.output !== '-')
+          writeFileSync(v.output, document, { mode: 0o600, flag: 'wx' })
         else process.stdout.write(document)
         return
       }
       if (input === undefined) {
         const issues = [...base.issues, ...checkCapacity(base.graph).issues]
-        print({ valid: !issues.length, rev: base.graph.rev, nodes: base.graph.nodes.length, issues })
+        print({
+          valid: !issues.length,
+          rev: base.graph.rev,
+          nodes: base.graph.nodes.length,
+          issues,
+        })
         if (issues.length) process.exitCode = 1
         return
       }

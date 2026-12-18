@@ -29,7 +29,8 @@ export function visibleGraph(graph: Graph, f: Filters, folded: string[]) {
     if (f.source === 'session') return !!n.sources?.length || !!n.runs.length
     if (f.source)
       return (
-        !!n.sources?.some((s) => s.session === f.source) || n.runs.some((r) => r.session === f.source)
+        !!n.sources?.some((s) => s.session === f.source) ||
+        n.runs.some((r) => r.session === f.source)
       )
     return true
   })
@@ -50,6 +51,7 @@ type Props = {
   busy: boolean
   runAction: (a: Action) => Promise<void>
   remove: () => void
+  migrate: () => void
 }
 export function Management({
   graph,
@@ -62,6 +64,7 @@ export function Management({
   busy,
   runAction,
   remove,
+  migrate,
 }: Props) {
   const [group, setGroup] = useState(''),
     [tags, setTags] = useState('')
@@ -122,6 +125,9 @@ export function Management({
           显示 {visible.nodes.length}/{graph.nodes.length} · 已选 {marked.length}
         </small>
         <button onClick={() => mark(visible.nodes.map((n) => n.id))}>全选可见</button>
+        <button disabled={busy || !graph.nodes.length} onClick={migrate}>
+          {marked.length ? '补全所选分组和标签' : '补全分组和标签'}
+        </button>
         {marked.length ? (
           <>
             <button onClick={() => mark([])}>清空选择</button>

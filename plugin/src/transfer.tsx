@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useSessions } from './use-sessions.ts'
 import type { Bridge, Report } from './bridge.ts'
 import type { Workspace, Graph } from './graph.ts'
 import type { Range, Selection } from './sessions.ts'
@@ -43,15 +44,9 @@ export function Transfer({ api, ws, graph, initial, origin, close, done }: Props
     [draftId, identify] = useState('')
   const controller = useRef<AbortController | null>(null)
   useEffect(() => () => controller.current?.abort(), [])
-  const catalog = useSyncExternalStore(api.subscribe, api.snapshot).byId
-  const title = (id: string) => {
-    const parent = ws.children?.[id]
-    return (
-      (parent ? `子代理 · ${catalog[parent]?.displayTitle || parent.slice(-8)} / ` : '') +
-      (catalog[id]?.displayTitle || catalog[id]?.title || id)
-    ).slice(0, 256)
-  }
   const [fromHistory, setHistory] = useState(initial === undefined)
+  const directory = useSessions(api, ws, fromHistory, origin)
+  const { title, info } = directory
   async function run(body: () => Promise<void>) {
     fail('')
     wait(true)
@@ -73,7 +68,12 @@ export function Transfer({ api, ws, graph, initial, origin, close, done }: Props
   }
   async function material() {
     const value = await api.sessions(ws.id, ranges, tools)
-    read(value.sessions.map((s) => ({ ...s, source: { ...s.source, title: title(s.source.session) } })))
+    read(
+      value.sessions.map((s) => ({
+        ...s,
+        source: { ...s.source, title: title(s.source.session) },
+      })),
+    )
   }
   async function extract() {
     if (!selections) return
@@ -130,9 +130,10 @@ export function Transfer({ api, ws, graph, initial, origin, close, done }: Props
     }
     await done(result)
   }
-  const visible = ws.sessionIds.filter((id) =>
-    `${title(id)} ${id}`.toLowerCase().includes(filter.toLowerCase()),
+  const visible = directory.ids.filter((id) =>
+    `${title(id)} ${id} ${info.get(id)?.parent ?? ''}`.toLowerCase().includes(filter.toLowerCase()),
   )
+  const selectable = visible.filter((id) => !info.get(id)?.unavailable && info.get(id)?.turns !== 0)
   return (
     <Modal
       title={fromHistory ? '批量提炼历史会话' : initial === undefined ? '审核知识草稿' : '导入整图'}
@@ -143,7 +144,9 @@ export function Transfer({ api, ws, graph, initial, origin, close, done }: Props
       <div className="gv-scroll gv-transfer">
         {fromHistory ? (
           <>
-            <p className="gv-muted">勾选会话，可分别限制轮次和消息序号。留空表示全部，包含起止两端。</p>
+            <p className="gv-muted">
+              勾选会话，可分别限制轮次和消息序号。留空表示全部，包含起止两端。
+            </p>
             <div className="gv-row">
               <input
                 aria-label="筛选会话"
@@ -152,8 +155,14 @@ export function Transfer({ api, ws, graph, initial, origin, close, done }: Props
                 onChange={(e) => search(e.target.value)}
               />
               <button
-                disabled={busy}
-                onClick={() => updateRanges(visible.map((session) => ({ session })))}
+                disabled={busy || directory.loading || !selectable.length}
+                onClick={() =>
+                  updateRanges(
+                    selectable.map(
+                      (session) => ranges.find((r) => r.session === session) ?? { session },
+                    ),
+                  )
+                }
               >
                 全选匹配
               </button>
@@ -161,14 +170,18 @@ export function Transfer({ api, ws, graph, initial, origin, close, done }: Props
                 清空
               </button>
             </div>
+            {directory.loading && <small>正在读取会话与子代理目录…</small>}
+            {directory.error && <small>{directory.error}</small>}
             <fieldset disabled={busy} className="gv-sessions">
               {visible.map((id) => {
                 const range = ranges.find((r) => r.session === id)
+                const item = info.get(id)
                 return (
                   <div key={id}>
                     <label className="gv-row">
                       <input
                         type="checkbox"
+                        disabled={!range && !selectable.includes(id)}
                         checked={!!range}
                         onChange={(e) =>
                           updateRanges(
@@ -178,8 +191,18 @@ export function Transfer({ api, ws, graph, initial, origin, close, done }: Props
                           )
                         }
                       />
-                      {title(id)}
-                      <small>{id.slice(-8)}</small>
+                      <span title={id}>
+                        {item?.active && '当前 · '}
+                        {item?.archived && '已归档 · '}
+                        {title(id)}
+                      </span>
+                      <small>
+                        {item && (item.unavailable ? '不可读取 · ' : `${item.turns} 轮 · `)}
+                        {item?.lastPromptAt
+                          ? `${new Date(item.lastPromptAt).toLocaleDateString('zh-CN')} · `
+                          : ''}
+                        {id.slice(-8)}
+                      </small>
                     </label>
                     {range && (
                       <div className="gv-ranges">
@@ -197,7 +220,9 @@ export function Transfer({ api, ws, graph, initial, origin, close, done }: Props
                                       ? {
                                           ...range,
                                           [key]:
-                                            e.target.value === '' ? undefined : Number(e.target.value),
+                                            e.target.value === ''
+                                              ? undefined
+                                              : Number(e.target.value),
                                         }
                                       : r,
                                   ),
@@ -229,8 +254,9 @@ export function Transfer({ api, ws, graph, initial, origin, close, done }: Props
               <>
                 <details open>
                   <summary>
-                    {selections.length} 个会话 · {selections.reduce((sum, s) => sum + s.parts.length, 0)}{' '}
-                    条消息 · {splitHistory(selections).length} 批
+                    {selections.length} 个会话 ·{' '}
+                    {selections.reduce((sum, s) => sum + s.parts.length, 0)} 条消息 ·{' '}
+                    {splitHistory(selections).length} 批
                   </summary>
                   <pre>{sourceText(selections)}</pre>
                 </details>

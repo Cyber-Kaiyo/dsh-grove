@@ -1,17 +1,22 @@
 import type { ImportReport, ImportOptions } from './codec.ts'
 import type { Range, Selection } from './sessions.ts'
+import type { SessionCatalog } from './catalog.ts'
+import type { Suggestion } from './metadata.ts'
 export type Report = Omit<ImportReport, 'graph'> & {
   written: boolean
   rev: number
   backup: number
-  ids: string[]
 }
 import type { ComponentType } from 'react'
 import type { Action, Workspace, State } from './graph.ts'
 type Result<T> = { ok: true; value: T } | { ok: false; error: { message: string } }
-type Catalog = { byId: Record<string, { displayTitle?: string; title?: string; running?: boolean }> }
+type Catalog = {
+  byId: Record<string, { displayTitle?: string; title?: string; running?: boolean }>
+}
 interface SessionBinding {
-  session: { prompt(parts: { type: 'text'; text: string }[], mode: 'queue'): Promise<Result<unknown>> }
+  session: {
+    prompt(parts: { type: 'text'; text: string }[], mode: 'queue'): Promise<Result<unknown>>
+  }
 }
 export interface Client {
   connection: {
@@ -32,7 +37,7 @@ export interface Client {
     register<T = object>(config: Record<string, unknown>, view: ComponentType<T>): () => void
   }
 }
-export type Reply = { seq: number; text: string }
+export type Reply = { seq: number; turn: number; parent?: string; text: string }
 export function bridge(ctx: Client) {
   async function call<T>(op: string, workspace?: string, args?: object): Promise<T> {
     const r = await ctx.connection.rpc.call('/api', 'grove/graph', { op, workspace, ...args })
@@ -54,7 +59,15 @@ export function bridge(ctx: Client) {
     exportGraph: (w: string, format: 'json' | 'markdown') =>
       call<{ format: string; document: string }>('export', w, { format }),
     revision: (w: string) => call<{ rev: number }>('revision', w),
+    migrate: (w: string, rev: number, nodeIds?: string[], dryRun = true) =>
+      call<{ rev: number; suggestions: Suggestion[]; backup: number; written: boolean }>(
+        'migrate',
+        w,
+        { rev, nodeIds, dryRun },
+      ),
     original: (w: string, backup?: number) => call<{ document: string }>('original', w, { backup }),
+    catalog: (w: string, currentSession?: string) =>
+      call<SessionCatalog>('sessions', w, { currentSession }),
     sessions: (w: string, ranges: Range[], includeTools = true) =>
       call<{ sessions: Selection[] }>('sessions', w, { ranges, includeTools }),
     importGraph: (

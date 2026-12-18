@@ -751,7 +751,9 @@
   padding-block: 9px;
 }
 .gv.gv-tab {
-  height: calc(var(--dsh-conversation-viewport-height, 78vh) - var(--dsh-composer-height, 130px) - 12px);
+  height: calc(
+    var(--dsh-conversation-viewport-height, 78vh) - var(--dsh-composer-height, 130px) - 12px
+  );
   min-height: 410px;
 }
 
@@ -852,6 +854,16 @@
 }
 .gv-record {
   justify-content: space-between;
+}
+.gv .gv-suggestion {
+  border-bottom: 1px solid var(--line);
+  padding: 9px 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.gv .gv-suggestion small {
+  display: block;
+  margin-top: 3px;
 }
 .gv-fields,
 .gv-ranges {

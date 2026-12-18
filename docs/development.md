@@ -45,4 +45,6 @@ model_name = "your-model-id"
 
 ## 批量工作流验收
 
+在 `GROVE_LIVE=1` 的命令中再加入 `-e GROVE_AGENT=1`，可单独验证模型通过原生 `grove` 工具定位当前会话、读取第一轮，并核对 DSH 记录的实际工具返回值。已有子代理演示记录时，可运行 `podman exec -e GROVE_CHILD=1 dsh-grove node tests/verify.mjs` 检查网页对历史子代理的只读提炼预览。
+
 `podman exec -e GROVE_BATCH=1 dsh-grove node tests/release.mjs --linked` 在独立临时 profile 中通过已安装的 CLI 写入夹具，并用 Chromium 验证 28 节点导入、筛选、删除、撤销和冲突另存。`podman exec -i -e GROVE_LIVE=1 dsh-grove node tests/release.mjs --linked < .key` 使用两个新建的演示会话验证模型草稿、来源记录、原会话消息数和一次提交。后者产生模型费用。用 Git 安装规格替换 `--linked` 可以验证线上包。批量操作参数见 [批量操作指南](batch.md)。

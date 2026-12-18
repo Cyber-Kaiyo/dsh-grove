@@ -10,6 +10,12 @@
 2. 如果存在悬空引用、循环、重复 ID、损坏快照等，画布会显示可恢复部分。点「查看与修复」检查问题。确认修复后才会将隔离坏节点、移除坏边或暂停无摘要引用后的结果写回。原文会保留在历史里。无法解析的 JSON 不会被自动清空，请恢复有效备份或修好原文再替换。
 3. 每个项目上限为 500 节点、16 MiB 紧凑 JSON。超限旧图仍可分多次删除、缩短正文，直至回到限制内。整图导入按合并后的总量校验，错误时整批拒绝。
 
+### 给旧图补全分组和标签
+
+打开「管理 → 补全分组和标签」，逐条检查建议，取消勾选不合适的项，再确认补全。默认检查全图；先多选节点就只处理选中项。建议在本地生成，不调用模型。按第一个上游寻找所属分支，从标题和摘要提取最多三个主题词。已有的分组和标签分别保留，正文、节点版本、快照、坐标、`runs` 和 `sources` 不变。只有 `runs` 的旧节点仍可按关联会话筛选，不会推测历史消息范围。
+
+Agent 使用 `{"action":"migrate"}` 预览 `suggestions`；可指定 `nodeIds` 缩小范围。核对后用相同范围加 `dryRun:false` 和预览的 `rev` 提交。没有缺失字段时不写入。要精确指定值，可用 `import` 合并只含 `id` 和所需元数据的节点。
+
 ## 直接让 Agent 建图
 
 `grove` 使用当前 DSH 会话工作目录对应的工作区。`read` 返回图、复核项和历史索引；`validate` 不传文档时校验数据库中的图；`export` 支持 `json` 和 `markdown`。`import` 默认仅预览，正式写入必须指定 `dryRun:false` 和预览得到的 `rev`。以下请求分开调用，正式导入时把示例版本 7 换成上一步返回的值。
@@ -22,7 +28,19 @@
 {"action":"import","document":"{\"nodes\":[{\"id\":\"project\",\"title\":\"项目\",\"text\":\"金额按分存储\"},{\"id\":\"wp1\",\"title\":\"模块一\",\"text\":\"目录\",\"parents\":[\"project\"]}]}","dryRun":false,"rev":7}
 ```
 
-对较大的整图，建议用 CLI 文件导出，避免 DSH 对单次工具结果的长度限制。Agent 工具仅接收文档字符串，不需要读取浏览器 Cookie。
+大图先读摘要，再按 ID 获取需要的节点：
+
+```json
+{"action":"read","summaryOnly":true}
+```
+
+```json
+{"action":"read","nodeIds":["project","wp1"]}
+```
+
+两个选项可合用。指定任一选项时只返回 `graph`、全图节点数 `total` 和校验问题 `issues`。摘要视图保留标题、类型、版本、上游、分组、标签和最多 240 字符摘要；较长摘要会标 `summaryTruncated`。`parents` 可能指向未选节点。局部结果用于查询，不能拿来替换全图。对较大的整图，建议用 CLI 文件导出，避免 DSH 对单次工具结果的长度限制。
+
+从 0.4 起，导入预览和写入报告的 `ids` **只列新增、更新和删除的 ID**。`diff` 以 `+`、`~`、`−` 区分操作。需要完整 ID 列表时用 `read` 的摘要视图。
 
 ## CLI
 
@@ -36,11 +54,15 @@ GROVE="${DSH_PROFILE_DIR:-${DSH_HOME:-$HOME/.dsh}/profiles/web}/node_modules/.bi
 "$GROVE" import --input batch.json --layout --dry-run
 # 核对结果，把 7 换成实际返回的 rev。保持文档、导入方式和布局参数相同。
 "$GROVE" import --input batch.json --layout --rev 7
+"$GROVE" migrate --dry-run
+# 确认建议后，使用实际预览版本
+"$GROVE" migrate --rev 8
 "$GROVE" export --format markdown --output graph.md
 "$GROVE" history
 # 按 history 列出的项目备份 ID 和当前 rev 下载或恢复
 "$GROVE" export --backup 12 --output version-12.json
-"$GROVE" restore --backup 12 --rev 8
+"$GROVE" restore --backup 12 --dry-run
+"$GROVE" restore --backup 12 --rev 9
 ```
 
 `validate --input` 单独校验文件；带 `--project` 或 `--db` 时也检查与目标图合并的结果。`--input -` 支持标准输入。输出文件不会覆盖已有文件。`--dry-run` 不写图或历史。已存在的图更新需带 `--rev`。默认按 ID 合并，`--replace` 才替换整图并删除未列出的节点。对应 Agent 参数为 `mode: "replace"`、`autoLayout: true`。差异报告的 `added`、`replaced`、`removed`、`skipped` 分别为新增、更新、删除、未变数量；`diff` 列出变化的 ID 和标题。无变化不会增加版本。检查 `valid`、`written` 和 `issues`，不要只看退出状态。
@@ -57,14 +79,40 @@ GROVE="${DSH_PROFILE_DIR:-${DSH_HOME:-$HOME/.dsh}/profiles/web}/node_modules/.bi
 
 `kind` 默认为 `note`。`parents` 可以引用同批稍后出现或合并目标中已有的 ID，字符串形式等价于 `full`。节点缺少坐标时自动布局；`--layout` 重排整图。缺少 ID 时按类型、标题、正文和上游生成确定性 ID；若后续需要改写正文或区分重复记录，请显式使用固定 ID。已锁定的快照内容不能原地替换，改用新 ID。Markdown 以末尾 `grove-graph-v1` 标记后的 JSON 为回读依据，修改前面的展示文字不会改变导入数据。整图可能含有项目知识和会话 ID，导出不含完整对话。跨工作区时请清空旧 `runs`，来源标记仍可保留。
 
+Markdown 的目录和正文按上游优先排列。多父节点在最后一个上游下展开一次，并列出所有上游链接和继承方式。目录保留完整层次，正文标题最深六级。折叠附录包含完整 JSON，保留原图节点顺序；旧版非折叠文档仍可导入。
+
 ## 多会话提炼
 
-点击「批量提炼」，勾选工作区会话，分别填写起止轮次、消息序号或留空。范围含两端，同时设置则取交集。预览中包含用户消息、助手可见文本，可选工具名称及单次结果前 280 个字符；不包含隐藏推理、系统消息、原始工具参数、图片或附件。已登记的子代理会标注父会话。选择「独立会话生成草稿」后按约 48000 字符分批，使用 DSH 当前默认模型，新会话会消耗模型额度。停止等待不会终止已交给 DSH 的任务。
+点击「批量提炼」，按标题或 ID 搜索，勾选会话，分别填写起止轮次、消息序号或留空。范围含两端，同时设置则取交集。网页预览读取所选范围的全部可见材料。选择「独立会话生成草稿」后按约 48000 字符分批，使用 DSH 当前默认模型，新会话会消耗模型额度。停止等待不会终止已交给 DSH 的任务。
+
+`user/message` 只收录 `data.source.kind` 为 `user` 的文本。运行环境、技能目录、时间、审批、代理间转发、缺失或未知来源都不作为用户发言。按 DSH 的 `turn/start` 编号；没有轮次标记时只根据真实提问递增。助手 `text` 只含可见回复。`includeTools` 默认开启，`tools` 单列调用名，纯调用的 `text` 为空；工具结果以 `role:"tool"` 单列状态及前 280 字符摘要。关闭后只保留用户和助手文本。不会提取隐藏推理、系统消息、工具参数、图片或附件。
 
 生成结果为可编辑的节点 JSON。每条记录都可核对标题、摘要、父节点 ID 及 `sources` 中的会话 ID、消息序号、轮次和草稿会话。校验并预览后才可确认导入。预览后有外部写入请重新校验。资料中的敏感内容应在发送前自行核对，工具摘要仅做常见凭据格式遮挡。
 
-Agent 使用 `{"action":"sessions"}` 列出当前工作区 ID 和子代理关系。用 `{"action":"sessions","sessionIds":["session-a","session-b"],"firstTurn":1,"lastTurn":15,"includeTools":true}` 读取指定范围。`first`、`last` 是 DSH 消息序号；`maxEvents` 可限制每个会话返回的片段数。每次最多选择 100 个会话。
+### Agent 查询与翻页
+
+```json
+{"action":"sessions","excludeCurrent":true}
+```
+
+目录给出 `workspace:{id,title}`，按最近活动时间倒序的 `sessions`，以及 `sessionIds`。`active` 指调用工具的会话，默认保留；`archived` 表示已归档。`lastPromptAt` 是最后一条真实用户提问的毫秒时间戳，没有则为 `null`。`turns` 统计有用户、助手或工具事件的轮次。标题优先使用会话标题、子代理标签，其次为首条真实提问的首行或 ID。日志不可读时标注 `unavailable`。
+
+0.4 起，`children` 从旧映射改为 `[{id,parent}]`。带 `parent` 和 `readOnly:true` 的子代理可在批量提炼中选择。未在侧栏登记的子代理必须有持久化头部，`origin` 为 `subagent`、工作目录相同，且沿父链可追溯到当前工作区的已登记会话。仅同目录、普通 fork、孤立记录或没有本地记录的外部代理不能凭 ID 加入。读取不会激活子代理。
+
+```json
+{"action":"sessions","sessionIds":["session-a"],"firstTurn":1,"lastTurn":1,"includeTools":false,"maxEvents":5}
+```
+
+一次最多选择 100 个会话，`maxEvents` 每会话默认 20，范围 1–200。每项的 `total` 是本次范围内过滤后的片段数，`returned` 为本页数量，`source` 只对应本页首末片段和轮次。若 `truncated:true`，下次单独读取该会话，把 `first` 设为返回的 `nextSeq`，保留 `last`、轮次和工具开关。例如 `nextSeq` 为 752 时：
+
+```json
+{"action":"sessions","sessionIds":["session-a"],"first":752,"firstTurn":1,"lastTurn":1,"includeTools":false,"maxEvents":5}
+```
+
+`first` 和 `last` 是原始 DSH 事件序号，过滤后可能不连续。空范围报错，不生成虚假来源。
 
 ## 并发与撤销
+
+Agent 先调用 `{"action":"history"}` 查看当前工作区的备份索引。用 `{"action":"restore","backup":12}` 预览差异，核对后调用 `{"action":"restore","backup":12,"rev":9,"dryRun":false}`。示例中的 `12` 是备份 ID，`9` 是**预览返回的当前图版本**，请替换为实际值。写入结果的 `sourceBackup` 指恢复来源，`backup` 指恢复前新保存的备份。版本冲突后须重新预览。
 
 页面获得焦点或每 8 秒检查版本。外部写入后显示提示，不会静默替换画布。编辑冲突时可用「载入最新」保留草稿并核对，或「另存为新节点」。CLI、Web 和 Agent 的写入会在同一个 SQLite 事务内保存原始图，再写入新版本。按工作区保留最近 30 次，包含移动和关联会话等操作。恢复不会倒退版本号，恢复前的状态也会被备份。整库迁移请另做数据库备份，历史并非长期归档。

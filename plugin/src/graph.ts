@@ -68,7 +68,6 @@ export type Workspace = {
   title: string
   path: string
   sessionIds: string[]
-  children?: Record<string, string>
 }
 export type State = {
   graph: Graph
@@ -78,7 +77,12 @@ export type State = {
   limits?: GraphIssue[]
   history?: { id: number; rev: number; time: number; action: string }[]
 }
-export type GraphIssue = { level: 'error' | 'warning'; code: string; message: string; nodeId?: string }
+export type GraphIssue = {
+  level: 'error' | 'warning'
+  code: string
+  message: string
+  nodeId?: string
+}
 export type Validation = { graph: Graph; issues: GraphIssue[] }
 export const newGraph = (): Graph => ({ rev: 0, nodes: [] })
 export function getNode(graph: Graph, id: string) {
@@ -136,7 +140,8 @@ export function collect(graph: Graph, id: string, includeTask = true): Part[] {
     const key = part.id + '@' + part.version
     const before = parts.get(key)
     if (before && (!before.abbreviated || short || part.abbreviated)) return
-    if (short && !part.summary.trim()) throw Error(`「${part.title}」缺少摘要，请填写摘要或使用全文`)
+    if (short && !part.summary.trim())
+      throw Error(`「${part.title}」缺少摘要，请填写摘要或使用全文`)
     parts.set(key, short ? { ...part, text: part.summary, abbreviated: true } : part)
   }
   function walk(key: string, mode: Mode) {

@@ -57,7 +57,8 @@ function collect(graph, id, includeTask = true) {
     const key = part.id + "@" + part.version;
     const before = parts.get(key);
     if (before && (!before.abbreviated || short || part.abbreviated)) return;
-    if (short && !part.summary.trim()) throw Error(`\u300C${part.title}\u300D\u7F3A\u5C11\u6458\u8981\uFF0C\u8BF7\u586B\u5199\u6458\u8981\u6216\u4F7F\u7528\u5168\u6587`);
+    if (short && !part.summary.trim())
+      throw Error(`\u300C${part.title}\u300D\u7F3A\u5C11\u6458\u8981\uFF0C\u8BF7\u586B\u5199\u6458\u8981\u6216\u4F7F\u7528\u5168\u6587`);
     parts.set(key, short ? { ...part, text: part.summary, abbreviated: true } : part);
   }
   function walk(key, mode) {
@@ -243,29 +244,156 @@ function validateGraph(input) {
   return { graph: { rev, nodes }, issues };
 }
 
+// src/metadata.ts
+function selectedNodes(graph, ids) {
+  if (ids === void 0) return graph.nodes;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 500)
+    throw Error("nodeIds \u9700\u8981 1\u2013500 \u4E2A\u8282\u70B9 ID");
+  const wanted = new Set(ids);
+  const nodes = graph.nodes.filter((n) => wanted.has(n.id));
+  if (nodes.length !== wanted.size) throw Error("nodeIds \u542B\u6709\u4E0D\u5B58\u5728\u7684\u8282\u70B9");
+  return nodes;
+}
+function suggestMetadata(graph, ids) {
+  const index = new Map(graph.nodes.map((n) => [n.id, n]));
+  const parent = (node) => index.get(node.parents[0]?.from);
+  const groups = /* @__PURE__ */ new Map();
+  function group(n) {
+    const known = groups.get(n.id);
+    if (known) return known;
+    const p = parent(n);
+    const value = n.group?.trim() || (p && parent(p) ? group(p) : n.title.trim().slice(0, 80));
+    groups.set(n.id, value);
+    return value;
+  }
+  const words = new Intl.Segmenter("zh-CN", { granularity: "word" });
+  const skip = /* @__PURE__ */ new Set([
+    "\u9879\u76EE",
+    "\u6A21\u5757",
+    "\u5DE5\u4F5C",
+    "\u8BB0\u5F55",
+    "\u5173\u4E8E",
+    "\u5206\u6790",
+    "\u4EE5\u53CA",
+    "\u8FDB\u884C",
+    "\u6211\u4EEC",
+    "\u5F53\u524D",
+    "\u4F7F\u7528",
+    "the",
+    "and",
+    "for",
+    "with",
+    "from"
+  ]);
+  function topics(n) {
+    const tags = /* @__PURE__ */ new Map();
+    for (const { segment, isWordLike } of words.segment(`${n.title} ${n.summary.slice(0, 256)}`)) {
+      const key = segment.toLowerCase();
+      if (!isWordLike || key.length < 2 || key.length > 64 || skip.has(key) || /^\d+$/.test(key))
+        continue;
+      if (!tags.has(key)) tags.set(key, segment);
+      if (tags.size === 3) break;
+    }
+    return tags.size ? [...tags.values()] : [group(n).slice(0, 64)];
+  }
+  return selectedNodes(graph, ids).flatMap((n) => {
+    const patch = { id: n.id };
+    if (!n.group?.trim()) patch.group = group(n);
+    if (!n.tags?.length) patch.tags = topics(n);
+    return patch.group || patch.tags ? [patch] : [];
+  });
+}
+
 // src/codec.ts
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+function graphDiff(before, after, touched) {
+  const old = new Map(before.nodes.map((n) => [n.id, n]));
+  const ids = [], diff = [];
+  let added = 0, replaced = 0, skipped = 0;
+  for (const n of after.nodes) {
+    const prev = old.get(n.id);
+    old.delete(n.id);
+    if (prev && isDeepStrictEqual(prev, n)) {
+      if (!touched || touched.has(n.id)) skipped++;
+      continue;
+    }
+    if (prev) replaced++;
+    else added++;
+    ids.push(n.id);
+    diff.push(`${prev ? "~" : "+"} ${n.title} [${n.id}]`);
+  }
+  for (const [id, n] of old) {
+    ids.push(id);
+    diff.push(`\u2212 ${n.title} [${id}]`);
+  }
+  return { added, replaced, skipped, removed: old.size, ids, diff };
+}
 function exportGraph(graph, format = "json") {
   const json = JSON.stringify(graph, null, 2) + "\n";
   if (format === "json") return json;
   if (format !== "markdown") throw Error("\u4EC5\u652F\u6301 json \u6216 markdown");
-  const sections = graph.nodes.map(
-    (n) => `## ${n.title} \xB7 ${labels[n.kind]}
-
-ID: ${n.id} \xB7 v${n.version} \xB7 \u4E0A\u6E38\uFF1A${n.parents.map((p) => p.from).join("\u3001") || "\u65E0"}
-
-${n.summary ? n.summary + "\n\n" : ""}${n.text}`
-  );
+  const children = /* @__PURE__ */ new Map();
+  const remaining = new Map(graph.nodes.map((n) => [n.id, n.parents.length]));
+  for (const node of graph.nodes)
+    for (const { from } of node.parents) {
+      const list = children.get(from) ?? [];
+      list.push(node);
+      children.set(from, list);
+    }
+  const sections = [], toc = [];
+  const links = /* @__PURE__ */ new Map();
+  const plain = (text) => text.replace(/[\\`*_[\]<>#~|]/g, "\\$&");
+  function visit(n, depth) {
+    const anchor = `grove-${toc.length + 1}`;
+    const link = `[${plain(n.title)}](#${anchor})`;
+    links.set(n.id, link);
+    toc.push(`${"  ".repeat(depth)}- ${link} \xB7 ${labels[n.kind]}`);
+    const parents = n.parents.map(
+      (p) => `${links.get(p.from)}\uFF08${{ full: "\u5168\u6587", summary: "\u6458\u8981", off: "\u6682\u505C" }[p.mode]}\uFF09`
+    );
+    const meta = [
+      `ID: ${plain(n.id)}`,
+      `v${n.version}`,
+      n.group && `\u5206\u7EC4\uFF1A${plain(n.group)}`,
+      n.tags?.length && `\u6807\u7B7E\uFF1A${n.tags.map(plain).join("\u3001")}`
+    ];
+    sections.push(
+      [
+        `<a id="${anchor}"></a>`,
+        `${"#".repeat(Math.min(6, depth + 2))} ${plain(n.title)} \xB7 ${labels[n.kind]}`,
+        meta.filter(Boolean).join(" \xB7 "),
+        parents.length && `\u4E0A\u6E38\uFF1A${parents.join("\u3001")}`,
+        n.summary && n.summary !== n.text && `> ${n.summary.replace(/\n/g, "\n> ")}`,
+        n.text
+      ].filter(Boolean).join("\n\n")
+    );
+    for (const child of children.get(n.id) ?? []) {
+      const count = remaining.get(child.id) - 1;
+      remaining.set(child.id, count);
+      if (!count) visit(child, depth + 1);
+    }
+  }
+  for (const root of graph.nodes) if (!root.parents.length) visit(root, 0);
   return `# Grove \u77E5\u8BC6\u6811 \xB7 ${graph.nodes.length} \u4E2A\u8282\u70B9
+
+## \u76EE\u5F55
+
+${toc.join("\n") || "\u6682\u65E0\u8282\u70B9"}
 
 ${sections.join("\n\n")}
 
-## \u53EF\u91CD\u65B0\u5BFC\u5165\u7684\u6570\u636E
+## \u9644\u5F55
+
+<details>
+<summary>\u5C55\u5F00\u53EF\u91CD\u65B0\u5BFC\u5165\u7684\u5B8C\u6574 JSON</summary>
 
 <!-- grove-graph-v1 -->
+
 \`\`\`json
 ${json}\`\`\`
+
+</details>
 `;
 }
 function parseInput(text) {
@@ -281,14 +409,18 @@ function checkCapacity(graph, previous) {
   if (graph.nodes.length > limitNodes && (!previous || graph.nodes.length >= previous.nodes.length))
     issues.push({ level: "error", code: "node_limit", message: "\u6BCF\u4E2A\u5DE5\u4F5C\u533A\u6700\u591A 500 \u4E2A\u8282\u70B9" });
   if (bytes > limitBytes && (!previous || bytes >= Buffer.byteLength(JSON.stringify(previous))))
-    issues.push({ level: "error", code: "size_limit", message: "\u753B\u5E03\u8D85\u8FC7 16 MiB\uFF0C\u4EC5\u5141\u8BB8\u7EE7\u7EED\u51CF\u5C0F\u4F53\u79EF" });
+    issues.push({
+      level: "error",
+      code: "size_limit",
+      message: "\u753B\u5E03\u8D85\u8FC7 16 MiB\uFF0C\u4EC5\u5141\u8BB8\u7EE7\u7EED\u51CF\u5C0F\u4F53\u79EF"
+    });
   return { bytes, issues };
 }
 function stableId(item) {
   return "n_" + createHash("sha256").update(JSON.stringify([item.kind, item.title, item.text, item.parents])).digest("hex").slice(0, 20);
 }
 function importGraph(text, existing = newGraph(), options = {}) {
-  const issues = [], diff = [];
+  const issues = [];
   const error = (code, message) => issues.push({ level: "error", code, message });
   let source;
   try {
@@ -314,7 +446,10 @@ function importGraph(text, existing = newGraph(), options = {}) {
     }
     const id = n.id === void 0 ? stableId(n) : n.id;
     if (!isId(id) || seen.has(id)) {
-      error("duplicate_id", `\u7B2C ${i + 1} \u4E2A\u8282\u70B9 ID \u65E0\u6548\u6216\u91CD\u590D\uFF1A${typeof id === "string" ? id : "?"} `);
+      error(
+        "duplicate_id",
+        `\u7B2C ${i + 1} \u4E2A\u8282\u70B9 ID \u65E0\u6548\u6216\u91CD\u590D\uFF1A${typeof id === "string" ? id : "?"} `
+      );
       continue;
     }
     seen.add(id);
@@ -356,7 +491,6 @@ function importGraph(text, existing = newGraph(), options = {}) {
     nodes: after.size > limitNodes ? [] : [...after.values()]
   });
   issues.push(...bad);
-  let added = 0, replaced = 0, skipped = 0, removed = 0;
   if (!issues.length) {
     let pin2 = function(n) {
       if (done.has(n.id)) return;
@@ -376,14 +510,23 @@ function importGraph(text, existing = newGraph(), options = {}) {
       if (options.autoLayout || place.has(n.id)) {
         Object.assign(n, order[n.id]);
         if (!options.autoLayout) {
-          while (pinned.some((m) => Math.abs(m.x - n.x) < 240 && Math.abs(m.y - n.y) < 132)) n.x += 264;
+          while (pinned.some((m) => Math.abs(m.x - n.x) < 240 && Math.abs(m.y - n.y) < 132))
+            n.x += 264;
           pinned.push(n);
         }
       }
       const old = before.get(n.id);
       if (old && !isDeepStrictEqual(old, n)) {
         const unchanged = isDeepStrictEqual(
-          { ...old, x: n.x, y: n.y, runs: n.runs, group: n.group, tags: n.tags, version: n.version },
+          {
+            ...old,
+            x: n.x,
+            y: n.y,
+            runs: n.runs,
+            group: n.group,
+            tags: n.tags,
+            version: n.version
+          },
           { ...n, group: n.group, tags: n.tags }
         );
         if (old.frozen && (!unchanged || n.version !== old.version))
@@ -400,21 +543,6 @@ function importGraph(text, existing = newGraph(), options = {}) {
     } catch (e) {
       error("size_limit", e instanceof Error ? e.message : "\u5FEB\u7167\u8FC7\u5927");
     }
-    for (const n of graph.nodes) {
-      const prev = before.get(n.id);
-      if (!prev) {
-        added++;
-        diff.push(`+ ${n.title} [${n.id}]`);
-      } else if (!isDeepStrictEqual(n, prev)) {
-        replaced++;
-        diff.push(`~ ${n.title} [${n.id}]`);
-      } else if (seen.has(n.id)) skipped++;
-    }
-    for (const [id, n] of before)
-      if (!index.has(id)) {
-        removed++;
-        diff.push(`\u2212 ${n.title} [${id}]`);
-      }
   }
   const cap = checkCapacity({ ...graph, rev: existing.rev + 1 });
   issues.push(...cap.issues);
@@ -423,11 +551,7 @@ function importGraph(text, existing = newGraph(), options = {}) {
     issues,
     valid: !issues.length,
     bytes: cap.bytes,
-    added,
-    replaced,
-    removed,
-    skipped,
-    diff
+    ...graphDiff(existing, issues.length ? existing : graph, seen)
   };
 }
 
@@ -448,7 +572,9 @@ async function fingerprint(root, path) {
   }
 }
 async function inspectGraph(ws, graph, issues = []) {
-  const head = await runFile("git", ["-C", ws.path, "rev-parse", "--short", "HEAD"], { timeout: 2500 }).then((x) => x.stdout.trim()).catch(() => "");
+  const head = await runFile("git", ["-C", ws.path, "rev-parse", "--short", "HEAD"], {
+    timeout: 2500
+  }).then((x) => x.stdout.trim()).catch(() => "");
   const changes = {};
   const root = await realpath(ws.path).catch(() => ws.path);
   const current = /* @__PURE__ */ new Map();
@@ -483,7 +609,8 @@ async function writeNode(ws, graph, input, old, position, recheck = false) {
   const title = field(input.title, 100), text = field(input.text, 131072), summary = field(input.summary, 8192);
   if (!title || /[\r\n]/.test(title) || !text && kind !== "task")
     throw Error("\u8BF7\u586B\u5199\u5355\u884C\u6807\u9898\u548C\u8282\u70B9\u5185\u5BB9");
-  if (!Array.isArray(input.paths) || input.paths.length > 100) throw Error("\u6BCF\u4E2A\u8282\u70B9\u6700\u591A\u8DDF\u8E2A 100 \u4E2A\u6587\u4EF6");
+  if (!Array.isArray(input.paths) || input.paths.length > 100)
+    throw Error("\u6BCF\u4E2A\u8282\u70B9\u6700\u591A\u8DDF\u8E2A 100 \u4E2A\u6587\u4EF6");
   const files = [];
   if (input.paths.length) {
     const root = await realpath(ws.path);
@@ -543,7 +670,9 @@ var Store = class {
     return this.db.prepare("SELECT rev,data FROM grove_v1 WHERE project=?").get(ws.path);
   }
   revision(ws) {
-    return Number(this.db.prepare("SELECT rev FROM grove_v1 WHERE project=?").get(ws.path)?.rev ?? 0);
+    return Number(
+      this.db.prepare("SELECT rev FROM grove_v1 WHERE project=?").get(ws.path)?.rev ?? 0
+    );
   }
   read(ws) {
     return this.readValidated(ws).graph;
@@ -565,7 +694,11 @@ var Store = class {
       return {
         graph: { rev: row.rev, nodes: [] },
         issues: [
-          { code: "invalid_json", level: "error", message: "\u539F\u56FE\u65E0\u6CD5\u89E3\u6790\u3002\u8BF7\u4E0B\u8F7D\u539F\u6587\u6216\u6062\u590D\u5386\u53F2\u5907\u4EFD\u3002" }
+          {
+            code: "invalid_json",
+            level: "error",
+            message: "\u539F\u56FE\u65E0\u6CD5\u89E3\u6790\u3002\u8BF7\u4E0B\u8F7D\u539F\u6587\u6216\u6062\u590D\u5386\u53F2\u5907\u4EFD\u3002"
+          }
         ]
       };
     }
@@ -573,12 +706,88 @@ var Store = class {
   history(ws) {
     if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='grove_history'").get())
       return [];
-    return this.db.prepare("SELECT id,rev,time,action FROM grove_history WHERE project=? ORDER BY id DESC LIMIT 30").all(ws.path);
+    return this.db.prepare(
+      "SELECT id,rev,time,action FROM grove_history WHERE project=? ORDER BY id DESC LIMIT 30"
+    ).all(ws.path);
   }
   async state(ws) {
     const { graph, issues } = this.readValidated(ws);
     const cap = checkCapacity(graph);
-    return { ...await inspectGraph(ws, graph, issues), history: this.history(ws), limits: cap.issues };
+    return {
+      ...await inspectGraph(ws, graph, issues),
+      history: this.history(ws),
+      limits: cap.issues
+    };
+  }
+  project(ws, nodeIds, summaryOnly = false) {
+    const { graph, issues } = this.readValidated(ws);
+    const selected = selectedNodes(graph, nodeIds);
+    const nodes = summaryOnly ? selected.map(({ id, title, kind, version, parents, summary, group, tags }) => ({
+      id,
+      title,
+      kind,
+      version,
+      parents,
+      summary: summary.slice(0, 240),
+      group,
+      tags,
+      ...summary.length > 240 ? { summaryTruncated: true } : {}
+    })) : selected;
+    return { graph: { rev: graph.rev, nodes }, total: graph.nodes.length, issues };
+  }
+  migrate(ws, options) {
+    const { graph, issues } = this.readValidated(ws);
+    if (issues.length) throw Error("\u8BF7\u5148\u4FEE\u590D\u539F\u56FE\u518D\u8865\u5168\u5143\u6570\u636E");
+    if (options.rev !== void 0 && options.rev !== graph.rev) throw Error(conflict);
+    const suggestions = suggestMetadata(graph, options.nodeIds);
+    const byId = new Map(suggestions.map((p) => [p.id, p]));
+    const next = {
+      ...graph,
+      nodes: graph.nodes.map((n) => byId.has(n.id) ? { ...n, ...byId.get(n.id) } : n)
+    };
+    const cap = checkCapacity({ ...next, rev: graph.rev + 1 });
+    if (cap.issues.length) throw Error(cap.issues[0].message);
+    const result = { rev: graph.rev, written: false, backup: 0, suggestions };
+    if (options.dryRun !== false) return result;
+    if (options.rev === void 0) throw Error("\u8865\u5168\u5143\u6570\u636E\u9700\u8981\u63D0\u4F9B\u9884\u89C8\u65F6\u7684 rev");
+    if (!suggestions.length) return result;
+    const saved = this.commit(ws, graph.rev, next, "migrate");
+    return { ...result, written: true, rev: saved.graph.rev, backup: saved.backup };
+  }
+  backupGraph(ws, id) {
+    if (!Number.isSafeInteger(id) || !id || id < 1) throw Error("\u8BF7\u6307\u5B9A\u6709\u6548\u7684 backup ID");
+    const raw = this.original(ws, id);
+    let value;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      throw Error("\u6B64\u5907\u4EFD\u4E0D\u662F\u6709\u6548\u7684 JSON\uFF0C\u8BF7\u4E0B\u8F7D\u539F\u6587\u540E\u4FEE\u590D");
+    }
+    const restore = validateGraph(value);
+    if (restore.issues.length) throw Error("\u6B64\u5907\u4EFD\u5305\u542B\u635F\u574F\u8282\u70B9\uFF0C\u8BF7\u4E0B\u8F7D\u539F\u6587\u540E\u4FEE\u590D");
+    return restore.graph;
+  }
+  restore(ws, options) {
+    const { graph: base, issues } = this.readValidated(ws);
+    if (options.rev !== void 0 && options.rev !== base.rev) throw Error(conflict);
+    const graph = this.backupGraph(ws, options.backup);
+    const cap = checkCapacity({ ...graph, rev: base.rev + 1 });
+    if (cap.issues.length) throw Error(cap.issues[0].message);
+    const result = {
+      ...graphDiff(base, graph),
+      rev: base.rev,
+      nodes: graph.nodes.length,
+      sourceBackup: options.backup,
+      sourceRev: graph.rev,
+      issues,
+      written: false,
+      backup: 0
+    };
+    if (options.dryRun !== false) return result;
+    if (options.rev === void 0) throw Error("\u6062\u590D\u9700\u8981\u63D0\u4F9B\u9884\u89C8\u65F6\u7684 rev");
+    if (!result.ids.length && !issues.length) return result;
+    const saved = this.commit(ws, base.rev, graph, "undo");
+    return { ...result, rev: saved.graph.rev, backup: saved.backup, written: true };
   }
   original(ws, backup) {
     const row = backup === void 0 ? this.raw(ws) : this.db.prepare("SELECT data FROM grove_history WHERE project=? AND id=?").get(ws.path, backup);
@@ -621,8 +830,7 @@ var Store = class {
       ...report,
       rev: base.rev,
       written: false,
-      backup: 0,
-      ids: graph.nodes.map((n) => n.id)
+      backup: 0
     };
     if (!options.dryRun && options.rev === void 0) throw Error("\u6B63\u5F0F\u5BFC\u5165\u9700\u8981\u63D0\u4F9B\u9884\u89C8\u65F6\u7684 rev");
     if (!report.valid || options.dryRun || !report.diff.length && !issues.length) return result;
@@ -641,9 +849,7 @@ var Store = class {
           throw Error("\u6CA1\u6709\u53EF\u5B89\u5168\u4FEE\u590D\u7684\u8282\u70B9\uFF0C\u8BF7\u7528\u5907\u4EFD\u66FF\u6362");
         break;
       case "undo": {
-        const restore = validateGraph(JSON.parse(this.original(ws, a.backup)));
-        if (restore.issues.length) throw Error("\u6B64\u5907\u4EFD\u5305\u542B\u635F\u574F\u8282\u70B9\uFF0C\u8BF7\u4E0B\u8F7D\u539F\u6587\u540E\u4FEE\u590D");
-        graph = restore.graph;
+        graph = this.backupGraph(ws, a.backup);
         break;
       }
       case "create":
@@ -673,7 +879,8 @@ var Store = class {
         break;
       }
       case "move":
-        for (const [id, p] of Object.entries(a.positions)) Object.assign(getNode(graph, id), point(p));
+        for (const [id, p] of Object.entries(a.positions))
+          Object.assign(getNode(graph, id), point(p));
         break;
       case "run": {
         if (!ws.sessionIds.includes(a.session)) throw Error("\u8BE5\u4F1A\u8BDD\u4E0D\u5C5E\u4E8E\u5F53\u524D\u5DE5\u4F5C\u533A");
@@ -725,12 +932,13 @@ var Store = class {
 };
 
 // src/cli.ts
-var help = `grove validate|export|import|history|restore [--project PATH] [--db FILE]
+var help = `grove validate|export|import|history|restore|migrate [--project PATH] [--db FILE]
   validate [--input FILE|-]   Check a document or the stored graph
   export [--format json|markdown] [--output FILE] [--raw] [--backup ID]
   import --input FILE|- [--dry-run] [--rev N] [--layout] [--replace]
   history                     List the last 30 pre-write backups
-  restore --backup ID --rev N Restore this project's backup as a new revision
+  restore --backup ID [--dry-run | --rev N]  Preview or restore a backup
+  migrate [--dry-run | --rev N]  Suggest or fill missing groups and tags
   Default project: current directory. Default profile: DSH_PROFILE_DIR or DSH_HOME/profiles/web.`;
 function main() {
   const { values: v, positionals } = parseArgs({
@@ -755,9 +963,10 @@ function main() {
     console.log(help);
     return;
   }
-  if (positionals.length !== 1 || !["import", "export", "validate", "history", "restore"].includes(cmd))
+  if (positionals.length !== 1 || !["import", "export", "validate", "history", "restore", "migrate"].includes(cmd))
     throw Error(help);
-  if (v.format && !["json", "markdown", "md"].includes(v.format)) throw Error("format: json / markdown");
+  if (v.format && !["json", "markdown", "md"].includes(v.format))
+    throw Error("format: json / markdown");
   const db = resolve2(
     v.db ?? join(
       process.env.DSH_PROFILE_DIR || join(process.env.DSH_HOME || join(homedir(), ".dsh"), "profiles", "web"),
@@ -781,11 +990,12 @@ function main() {
   }
   const dry = !!v["dry-run"] || cmd === "validate";
   if (cmd === "import" && input === void 0) throw Error("\u8BF7\u7528 --input \u63D0\u4F9B\u5BFC\u5165\u6587\u6863");
-  if (v["dry-run"] && !["import", "validate"].includes(cmd)) throw Error("--dry-run \u53EA\u9002\u7528\u4E8E\u5BFC\u5165\u6216\u6821\u9A8C");
+  if (v["dry-run"] && !["import", "validate", "restore", "migrate"].includes(cmd))
+    throw Error("\u5F53\u524D\u64CD\u4F5C\u4E0D\u652F\u6301 --dry-run");
   const empty = !existsSync(db);
   if (empty && cmd !== "import" && !(cmd === "validate" && input !== void 0))
     throw Error("\u6CA1\u6709\u627E\u5230\u56FE\u6570\u636E\u5E93\uFF0C\u8BF7\u68C0\u67E5 --db");
-  const writable = cmd === "restore" || cmd === "import" && !dry;
+  const writable = ["restore", "import", "migrate"].includes(cmd) && !dry;
   if (empty && writable) {
     const preview = importGraph(input, newGraph());
     if (!preview.valid) {
@@ -804,21 +1014,28 @@ function main() {
         print({ rev: base.graph.rev, history: store.history(ws) });
         return;
       }
-      if (cmd === "restore") {
-        if (rev === void 0 || backup === void 0) throw Error("restore \u9700\u8981 --backup \u548C --rev");
-        const result2 = await store.change(ws, rev, { type: "undo", backup });
-        print({ rev: result2.rev, nodes: result2.nodes.length });
+      if (cmd === "restore" || cmd === "migrate") {
+        if (!dry && rev === void 0) throw Error(`${cmd} \u9700\u8981 --dry-run \u9884\u89C8\u6216\u63D0\u4F9B --rev`);
+        print(
+          cmd === "restore" ? store.restore(ws, { rev, backup, dryRun: dry }) : store.migrate(ws, { rev, dryRun: dry })
+        );
         return;
       }
       if (cmd === "export") {
         const document = v.raw || backup !== void 0 ? store.original(ws, backup) : store.export(ws, v.format === "md" || v.format === "markdown" ? "markdown" : "json").document;
-        if (v.output && v.output !== "-") writeFileSync(v.output, document, { mode: 384, flag: "wx" });
+        if (v.output && v.output !== "-")
+          writeFileSync(v.output, document, { mode: 384, flag: "wx" });
         else process.stdout.write(document);
         return;
       }
       if (input === void 0) {
         const issues = [...base.issues, ...checkCapacity(base.graph).issues];
-        print({ valid: !issues.length, rev: base.graph.rev, nodes: base.graph.nodes.length, issues });
+        print({
+          valid: !issues.length,
+          rev: base.graph.rev,
+          nodes: base.graph.nodes.length,
+          issues
+        });
         if (issues.length) process.exitCode = 1;
         return;
       }
