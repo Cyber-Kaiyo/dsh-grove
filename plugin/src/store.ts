@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { lstat, readFile, realpath } from 'node:fs/promises'
+import { lstat, readFile, realpath, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import {
   checkParents,
@@ -17,6 +17,7 @@ import {
   type Node,
   type Point,
   type State,
+  validateGraph,
   type Workspace,
 } from './graph.ts'
 
@@ -49,7 +50,11 @@ async function fingerprint(root: string, path: string) {
     throw err
   }
 }
-export async function inspectGraph(ws: Workspace, graph: Graph): Promise<State> {
+export async function inspectGraph(
+  ws: Workspace,
+  graph: Graph,
+  issues: State['issues'] = [],
+): Promise<State> {
   const head = await runFile('git', ['-C', ws.path, 'rev-parse', '--short', 'HEAD'], { timeout: 2500 })
     .then((x) => x.stdout.trim())
     .catch(() => '')
@@ -66,7 +71,7 @@ export async function inspectGraph(ws: Workspace, graph: Graph): Promise<State> 
       }
     if (stale.size) changes[n.id] = [...stale]
   }
-  return { graph, head, changes }
+  return { graph, head, changes, issues }
 }
 function point(p: Point) {
   if (!p || ![p.x, p.y].every((v) => Number.isFinite(v) && Math.abs(v) < 1000000))
@@ -136,19 +141,56 @@ async function writeNode(
 }
 export class Store {
   db: DatabaseSync
+  readonly path: string
   constructor(path: string) {
+    this.path = path
     this.db = new DatabaseSync(path)
     this.db.exec(`PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS grove_v1 (project TEXT PRIMARY KEY, rev INTEGER NOT NULL, data TEXT NOT NULL) STRICT;`)
   }
   read(ws: Workspace): Graph {
     const row = this.db.prepare('SELECT data FROM grove_v1 WHERE project=?').get(ws.path)
-    return row ? JSON.parse(String(row.data)) : newGraph()
+    if (!row) return newGraph()
+    try {
+      return validateGraph(JSON.parse(String(row.data))).graph
+    } catch {
+      return newGraph()
+    }
+  }
+  readValidated(ws: Workspace): { graph: Graph; issues: ReturnType<typeof validateGraph>['issues'] } {
+    const row = this.db.prepare('SELECT data FROM grove_v1 WHERE project=?').get(ws.path)
+    if (!row) return { graph: newGraph(), issues: [] }
+    try {
+      return validateGraph(JSON.parse(String(row.data)))
+    } catch (error) {
+      return {
+        graph: newGraph(),
+        issues: [
+          {
+            level: 'error',
+            code: 'invalid_json',
+            message: `图数据不是有效 JSON：${error instanceof Error ? error.message : String(error)}`,
+          },
+        ],
+      }
+    }
+  }
+  async backup(ws: Workspace, target: string): Promise<void> {
+    const row = this.db.prepare('SELECT data FROM grove_v1 WHERE project=?').get(ws.path)
+    if (row) await writeFile(target, String(row.data), { mode: 0o600 })
   }
   async change(ws: Workspace, rev: number, a: Action) {
-    const graph = this.read(ws)
+    const loaded = this.readValidated(ws)
+    const graph = loaded.graph
     const conflict = '画布已被其他窗口修改，请刷新后重试'
     if (rev !== graph.rev) throw Error(conflict)
+    if (
+      Buffer.byteLength(JSON.stringify(graph)) > 16 * 1024 * 1024 &&
+      a.type !== 'delete' &&
+      a.type !== 'edit'
+    ) {
+      throw Error('当前画布超过 16 MiB，请先删除或编辑节点瘦身')
+    }
     switch (a.type) {
       case 'create':
         if (graph.nodes.length >= 500) throw Error('每个工作区最多 500 个节点')
@@ -180,16 +222,24 @@ export class Store {
         throw Error('不支持的操作')
     }
     graph.rev++
+    return this.writeGraph(ws, rev, graph)
+  }
+  writeGraph(ws: Workspace, rev: number, graph: Graph): Graph {
+    if (graph.nodes.length > 500) throw Error('每个工作区最多 500 个节点')
     const data = JSON.stringify(graph)
     if (Buffer.byteLength(data) > 16 * 1024 * 1024)
       throw Error('当前画布超过 16 MiB，请精简知识或拆分工作区')
     const updated =
       rev === 0
-        ? this.db.prepare('INSERT OR IGNORE INTO grove_v1 VALUES(?,?,?)').run(ws.path, graph.rev, data)
+        ? this.db
+            .prepare(
+              'INSERT INTO grove_v1 VALUES(?,?,?) ON CONFLICT(project) DO UPDATE SET rev=excluded.rev,data=excluded.data WHERE grove_v1.rev=0',
+            )
+            .run(ws.path, graph.rev, data)
         : this.db
             .prepare('UPDATE grove_v1 SET rev=?,data=? WHERE project=? AND rev=?')
             .run(graph.rev, data, ws.path, rev)
-    if (!updated.changes) throw Error(conflict)
+    if (!updated.changes) throw Error('画布已被其他窗口修改，请刷新后重试')
     return graph
   }
   close() {

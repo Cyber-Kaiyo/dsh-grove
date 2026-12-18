@@ -14,13 +14,13 @@ Grove 是一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harne
 在 DSH 侧栏选择 **插件 → 添加插件 → 安装第三方插件**，将下面这行粘贴到「包名或地址」，点击 **安装**，然后选择 **立即启用**。
 
 ```text
-git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.1.0
+git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.2.0
 ```
 
 也可以在命令行安装到 Web 配置。
 
 ```sh
-dsh plugin --profile web add 'git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.1.0'
+dsh plugin --profile web add 'git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.2.0'
 dsh web
 ```
 
@@ -37,6 +37,16 @@ dsh web
 3. **复用一份报告模板。** 将两条回复分别保存为「成果」。导入 [示例 SKILL.md](./example/SKILL.md)，在一份成果上点「套用已有 Skill」，把另一份成果加入上游，发送即可得到 [这样的报告](./docs/example-report.md)。
 
 画布连线表示上下文来源，可选择全文、仅引用摘要或暂停。快照会固定保存时的上游版本。登记过的文件发生变化时，受影响的分支会标记为「需复核」。工作分支共享工作区文件，Skill 导入导出只包含 `SKILL.md`。
+
+Agent 可以直接调用内置 `grove` 工具批量 `read`、`validate`、`export`、`import` 和 `sessions`，不需要逐个点击节点。命令行也支持离线处理同一张 SQLite 图：
+
+```sh
+grove validate --db ~/.dsh/profiles/web/grove/graph.sqlite --project /path/to/project
+grove export --db ~/.dsh/profiles/web/grove/graph.sqlite --project /path/to/project --format json --output grove.json
+grove import --db ~/.dsh/profiles/web/grove/graph.sqlite --project /path/to/project --input grove.json --dry-run
+```
+
+导入会先创建 `graph.sqlite.before-import-<timestamp>.bak`，再写入整图。`sessions` 批量读取选定会话的用户消息、助手回复和工具摘要，适合交给 Agent 生成草稿节点；它不会向原会话追加消息。
 
 [使用指南](./docs/guide.md) · [开发、离线安装与备份](./docs/development.md) · [反馈问题](https://github.com/Cyber-Kaiyo/dsh-grove/issues)
 

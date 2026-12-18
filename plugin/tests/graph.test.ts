@@ -124,3 +124,96 @@ test('a saved result follows the task’s evidence without including the origina
   assert.deepEqual(state.changes[report.id], [file])
   assert.doesNotMatch(render(collect(read(), report.id)), /do not repeat/)
 })
+
+test('rev zero rows are initialized and can be saved normally', async (t) => {
+  const { store, ws, read, create } = setup(t)
+  store.db
+    .prepare('INSERT INTO grove_v1 VALUES(?,?,?)')
+    .run(ws.path, 0, JSON.stringify({ rev: 0, nodes: [] }))
+  const node = await create('first', 'note')
+  assert.equal(node.title, 'first')
+  assert.equal(read().rev, 1)
+})
+
+test('malformed graphs are salvaged with issues instead of blocking the workspace', async (t) => {
+  const { store, ws } = setup(t)
+  store.db
+    .prepare('INSERT INTO grove_v1 VALUES(?,?,?)')
+    .run(
+      ws.path,
+      1,
+      JSON.stringify({
+        rev: 1,
+        nodes: [
+          {
+            id: 'n1',
+            title: 'bad edge',
+            text: 'x',
+            summary: 'x',
+            kind: 'note',
+            version: 1,
+            files: [],
+            parents: [{ from: 'missing', mode: 'full' }],
+            runs: [],
+            created: 1,
+            x: 0,
+            y: 0,
+          },
+        ],
+      }),
+    )
+  const loaded = store.readValidated(ws)
+  assert.equal(loaded.graph.nodes.length, 1)
+  assert.ok(loaded.issues.some((issue) => issue.code === 'broken_edge'))
+  assert.doesNotThrow(() => store.read(ws))
+})
+
+test('conversation extraction includes user, assistant and tool content', async () => {
+  const { conversationParts } = await import('../src/sessions.ts')
+  const parts = conversationParts(
+    [
+      { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'read the project' }] } },
+      {
+        seq: 2,
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'tool-call', toolName: 'read' }] } },
+      },
+      {
+        seq: 3,
+        type: 'tool/result',
+        data: { message: { content: [{ type: 'text', text: 'README contents' }] } },
+      },
+      {
+        seq: 4,
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'text', text: 'The project is Birch' }] } },
+      },
+    ] as any,
+    { includeTools: true },
+  )
+  assert.deepEqual(
+    parts.map((part) => part.role),
+    ['user', 'assistant', 'tool', 'assistant'],
+  )
+})
+
+test('codec supports dry-run compatible JSON and Markdown exports', async () => {
+  const { exportGraph, importGraph, validateSerialized } = await import('../src/codec.ts')
+  const source = { rev: 3, nodes: [] }
+  const markdown = exportGraph(source, 'markdown')
+  assert.deepEqual(validateSerialized(markdown).graph, source)
+  const report = importGraph(JSON.stringify({ rev: 0, nodes: [] }), source)
+  assert.equal(report.graph.nodes.length, 0)
+})
+
+test('an oversized graph can be reduced by deletion', async t => {
+  const { store, ws, read } = setup(t)
+  const huge = 'x'.repeat(9 * 1024 * 1024)
+  const graph = { rev: 1, nodes: [
+    { id: 'a', title: 'a', kind: 'note', text: huge, summary: '', files: [], parents: [], version: 1, created: 1, runs: [], x: 0, y: 0 },
+    { id: 'b', title: 'b', kind: 'note', text: huge, summary: '', files: [], parents: [], version: 1, created: 1, runs: [], x: 0, y: 0 },
+  ] }
+  store.db.prepare('INSERT INTO grove_v1 VALUES(?,?,?)').run(ws.path, 1, JSON.stringify(graph))
+  await assert.doesNotReject(store.change(ws, 1, { type: 'delete', id: 'b' }))
+  assert.equal(read().nodes.length, 1)
+})

@@ -770,3 +770,28 @@
   font-weight: 400;
   margin-top: 3px;
 }
+.gv-issues {
+  position: absolute;
+  z-index: 8;
+  top: 14px;
+  right: 16px;
+  max-width: min(520px, 60%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 13px;
+  border: 1px solid #e7b96f;
+  border-radius: 10px;
+  background: #fff5df;
+  color: #7b4a0b;
+  box-shadow: var(--shadow);
+  font-size: 12px;
+}
+.gv-issues b {
+  font-size: 13px;
+}
+.gv-issues button {
+  padding: 4px 8px;
+  margin-left: auto;
+}

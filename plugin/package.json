@@ -1,6 +1,6 @@
 {
   "name": "dsh-grove",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Grove · 为 DeepSeek Harness 保存知识快照、分支对话与复用 Skill",
   "type": "module",
   "engines": {
@@ -45,15 +45,16 @@
     "e2e": "node tests/browser.mjs"
   },
   "devDependencies": {
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.3",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "esbuild": "^0.27.0",
-    "typescript": "~5.9.3",
-    "playwright-core": "^1.55.0",
-    "yaml": "^2.8.1",
     "lucide-react": "^0.560.0",
+    "playwright-core": "^1.55.0",
+    "prettier": "^3.6.2",
     "react": "^19.0.0",
-    "prettier": "^3.6.2"
+    "typescript": "~5.9.3",
+    "yaml": "^2.8.1"
   },
   "license": "MIT",
   "author": "Cyber-Kaiyo",

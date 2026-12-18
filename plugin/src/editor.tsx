@@ -1,4 +1,11 @@
-import { useLayoutEffect, useRef, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import {
+  useLayoutEffect,
+  useRef,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import { ArrowUp, Check, MessageSquareText, Plus, Trash2, X } from 'lucide-react'
 import {
   checkParents,
@@ -29,14 +36,22 @@ export function Modal({
     return () => el.close()
   }, [])
   return (
-    <dialog ref={dialog} className="gv-modal" aria-label={title} onCancel={event=>{ event.preventDefault();close() }}>
-        <header className="gv-between">
-          <h2>{title}</h2>
-          <button title="关闭" onClick={close}>
-            <X />
-          </button>
-        </header>
-        {children}
+    <dialog
+      ref={dialog}
+      className="gv-modal"
+      aria-label={title}
+      onCancel={(event) => {
+        event.preventDefault()
+        close()
+      }}
+    >
+      <header className="gv-between">
+        <h2>{title}</h2>
+        <button title="关闭" onClick={close}>
+          <X />
+        </button>
+      </header>
+      {children}
     </dialog>
   )
 }
@@ -315,7 +330,11 @@ export function Editor({ api, workspace, graph, draft, save, close, busy, notice
           </label>
         )}
       </div>
-      {notice && <div className="gv-error" role="alert">{notice}</div>}
+      {notice && (
+        <div className="gv-error" role="alert">
+          {notice}
+        </div>
+      )}
       <footer>
         <button onClick={close}>取消</button>
         <button

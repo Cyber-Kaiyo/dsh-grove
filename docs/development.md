@@ -42,3 +42,9 @@ model_name = "your-model-id"
 ## 离线安装
 
 `./dev.sh release` 生成 Linux 压缩包。将它解压到空目录，执行 `./install.sh`，再重启 DSH。目标环境需已有 Node、pnpm 和 DSH。自定义配置可以使用 `GROVE_PROFILE=my-web ./install.sh`。安装后保留本地包，供 pnpm 后续重装使用。
+
+## Agent 工具与批量会话
+
+插件加载后，DSH 工具列表会出现 `grove`。它接受 `read`、`validate`、`export`、`import` 和 `sessions` 五种 action。`import` 支持 `dryRun: true`，正式写入会先创建 `graph.sqlite.before-import-<timestamp>.bak`；`sessions` 可指定 `sessionIds`、`maxEvents`、`includeTools` 和 `includeReasoning`，返回用户消息、助手回复、工具结果和推理片段的结构化列表。模型可以先调用 `sessions` 生成草稿，再调用 `grove import` 一次性导入几十个节点。
+
+`grove` 以当前 Agent 的 `session.header.cwd` 查找 DSH 工作区，只能读写当前项目。它不会向原始历史会话追加提炼消息。完整图 JSON/Markdown 可以从 Agent 工具、命令行和画布之间往返。

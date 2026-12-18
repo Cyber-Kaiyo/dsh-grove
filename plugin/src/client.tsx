@@ -80,7 +80,7 @@ function download(name: string, content: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000)
 }
 const storageKey = 'grove.workspace'
-const blank = (): State => ({ graph: newGraph(), head: '', changes: {} })
+const blank = (): State => ({ graph: newGraph(), head: '', changes: {}, issues: [] })
 function Grove({ api, origin }: { api: Bridge; origin?: string }) {
   const [spaces, setSpaces] = useState<Workspace[]>([]),
     [project, setProject] = useState(''),
@@ -93,6 +93,7 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
     [panel, show] = useState<'run' | 'delete' | 'export' | 'compare' | 'reuse'>(),
     [recenter, fit] = useState(0)
   const input = useRef<HTMLInputElement>(null),
+    graphInput = useRef<HTMLInputElement>(null),
     lock = useRef(false)
   const catalog = useSyncExternalStore(api.subscribe, api.snapshot)
   const active = new Set(
@@ -151,6 +152,21 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
   useEffect(() => {
     void refresh(origin ? '' : (localStorage.getItem(storageKey) ?? ''))
   }, [])
+  useEffect(() => {
+    if (!project || draft) return
+    const timer = setInterval(() => {
+      void api
+        .read(project)
+        .then((latest) => {
+          if (latest.graph.rev !== state.graph.rev) {
+            update(latest)
+            message('检测到其他窗口修改，已载入最新画布。')
+          }
+        })
+        .catch(() => {})
+    }, 5000)
+    return () => clearInterval(timer)
+  }, [project, state.graph.rev, draft])
   async function change(action: Action) {
     const data = await api.change(project, graph.rev, action)
     update(data)
@@ -230,6 +246,21 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
         close()
       }
     })
+  const exportWholeGraph = (format: 'json' | 'markdown') =>
+    guarded(async () => {
+      const result = await api.exportGraph(project, format)
+      download(`grove-graph.${format === 'json' ? 'json' : 'md'}`, result.document)
+    })
+  const importWholeGraph = (file: File) =>
+    guarded(async () => {
+      const document = await file.text()
+      const check = await api.importGraph(project, graph.rev, document, true)
+      if (check.diff?.length) message(`导入预览：${check.diff.join('；')}`)
+      const result = await api.importGraph(project, graph.rev, document)
+      const data = await api.read(project)
+      update(data)
+      message(`已导入整图，rev ${result.rev ?? data.graph.rev}`)
+    })
   return (
     <div className={origin ? 'gv gv-tab' : 'gv'}>
       <style>{css}</style>
@@ -292,6 +323,23 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
               })
           }}
         />
+        <input
+          type="file"
+          hidden
+          ref={graphInput}
+          accept=".json,.md,application/json,text/markdown"
+          onChange={(e) => {
+            const file = e.target.files?.[0]
+            e.target.value = ''
+            if (file) void importWholeGraph(file)
+          }}
+        />
+        <button disabled={!ws || busy} onClick={() => void exportWholeGraph('json')}>
+          导出整图
+        </button>
+        <button disabled={!ws || busy} onClick={() => graphInput.current?.click()}>
+          导入整图
+        </button>
         <button disabled={!ws || busy} onClick={() => input.current?.click()}>
           <Upload />
           导入 Skill
@@ -308,6 +356,15 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
         </div>
       ) : (
         <div className="gv-body">
+          {state.issues.length > 0 && (
+            <div className="gv-issues" role="alert">
+              <b>图数据需要修复</b>
+              {state.issues.slice(0, 6).map((issue, index) => (
+                <span key={`${issue.code}-${index}`}>{issue.message}</span>
+              ))}
+              <button onClick={() => void refresh()}>重新读取</button>
+            </div>
+          )}
           <Canvas
             state={state}
             selected={n}
@@ -484,7 +541,11 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
               发送并打开
             </button>
           </footer>
-          {notice && <div className="gv-error" role="alert">{notice}</div>}
+          {notice && (
+            <div className="gv-error" role="alert">
+              {notice}
+            </div>
+          )}
         </Modal>
       )}
       {panel === 'reuse' && n && (
@@ -523,7 +584,11 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
               </button>
             ))}
           </div>
-          {notice && <div className="gv-error" role="alert">{notice}</div>}
+          {notice && (
+            <div className="gv-error" role="alert">
+              {notice}
+            </div>
+          )}
         </Modal>
       )}
       {panel === 'delete' && n && (
@@ -541,7 +606,11 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
               确认删除
             </button>
           </footer>
-          {notice && <div className="gv-error" role="alert">{notice}</div>}
+          {notice && (
+            <div className="gv-error" role="alert">
+              {notice}
+            </div>
+          )}
         </Modal>
       )}
       {panel === 'export' && n && (
@@ -556,7 +625,11 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
               包含上游
             </button>
           </footer>
-          {notice && <div className="gv-error" role="alert">{notice}</div>}
+          {notice && (
+            <div className="gv-error" role="alert">
+              {notice}
+            </div>
+          )}
         </Modal>
       )}
       {panel === 'compare' && prior && n && (
@@ -571,7 +644,11 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
               </details>
             ))}
           </div>
-          {notice && <div className="gv-error" role="alert">{notice}</div>}
+          {notice && (
+            <div className="gv-error" role="alert">
+              {notice}
+            </div>
+          )}
         </Modal>
       )}
       {notice && !panel && !draft && (

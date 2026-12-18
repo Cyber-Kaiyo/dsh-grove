@@ -43,6 +43,16 @@ export function bridge(ctx: Client) {
     list: () => call<Workspace[]>('list'),
     read: (w: string) => call<State>('read', w),
     change: (w: string, rev: number, action: Action) => call<State>('change', w, { rev, action }),
+    exportGraph: (w: string, format: 'json' | 'markdown') =>
+      call<{ format: string; document: string }>('export', w, { format }),
+    importGraph: (w: string, rev: number, document: string, dryRun = false) =>
+      call<{ written: boolean; document?: string; rev?: number; diff: string[] }>('import', w, {
+        rev,
+        document,
+        dryRun,
+      }),
+    validateGraph: (w: string, document: string) =>
+      call<{ issues: unknown[] }>('validate', w, { document }),
     replies: (w: string, session: string) => call<Reply[]>('replies', w, { session }),
     subscribe: (handler: () => void) => ctx.sessions.list.subscribe(handler),
     snapshot: () => ctx.sessions.list.getSnapshot(),
