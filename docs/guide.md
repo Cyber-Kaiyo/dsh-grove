@@ -27,3 +27,16 @@
 插件拼装的是用户消息。系统指令、模型上下文压缩、内置工具和子代理的进一步上下文传递由 DSH 管理。预览标注字符数。当前版本不自动截掉知识，过长时可以使用摘要或暂停部分引用。多个版本一起出现时，预览会提示检查冲突。Skill 交换只处理有 YAML 头部的 `SKILL.md`，需要 `name` 和 `description`。不会搬运目录内的脚本和附件，也不会自动安装到全局 Skill 目录。
 
 打开画布、保存、手动刷新及发起会话前会检查已登记文件的 SHA-256。变更、无法读取或删除会让相关节点和引用它的分支显示 **需复核**。编辑时勾选 **已复核本节点文件** 才会更新普通节点已有的哈希。对已锁定的快照，先复核上游，再另存版本并按需要切换分支引用。插件按声明的文件判断，不推断完整代码依赖，也不会自动重读项目。每个节点最多跟踪 100 个普通文件，单文件不超过 8 MiB，不跟踪符号链接。每个项目最多 500 个节点和 16 MiB 图数据。工作分支使用同一工作区文件系统，需隔离文件修改时请给不同 Git 检出目录分别添加工作区。
+
+## 整图批量操作
+
+画布顶部的「导出整图」会下载 JSON；「导入整图」接受 JSON 或包含 `json` 代码块的 Markdown。导入先做 dry-run 校验，写入前自动备份数据库，并在页面显示差异。导入图中的缺少 ID 节点会按内容生成稳定 ID，坏节点和坏连线会被隔离并显示在页面顶部。
+
+Agent 更适合调用 `grove` 工具：
+
+```text
+{"action":"sessions","sessionIds":["session-a","session-b"],"includeTools":true,"includeReasoning":true}
+{"action":"validate","document":"<Grove JSON 或 Markdown>"}
+{"action":"import","document":"<Grove JSON>","dryRun":true}
+{"action":"import","document":"<Grove JSON>"}
+```
