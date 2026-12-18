@@ -23,6 +23,8 @@ import {
 import { bridge, type Bridge, type Client } from './bridge.ts'
 import {
   collect,
+  displayName,
+  descendants,
   inputs,
   labels,
   newGraph,
@@ -37,6 +39,8 @@ import {
 import { exportSkill, importSkill } from './skill.ts'
 import { Badge, Canvas } from './canvas.tsx'
 import { Editor, Modal, type Draft } from './editor.tsx'
+import { Transfer } from './transfer.tsx'
+import { Management, visibleGraph, emptyFilters } from './management.tsx'
 import css from './style.css'
 
 export const inject = ['slots', 'connection', 'sessions', 'uiWorkspace']
@@ -90,8 +94,19 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
     [notice, message] = useState(''),
     [draft, edit] = useState<Draft>(),
     [request, ask] = useState(''),
-    [panel, show] = useState<'run' | 'delete' | 'export' | 'compare' | 'reuse'>(),
+    [panel, show] = useState<
+      'run' | 'export' | 'compare' | 'reuse' | 'repair' | 'history' | 'transfer' | 'download' | 'remove'
+    >(),
     [recenter, fit] = useState(0)
+  const [incoming, setIncoming] = useState<string>(),
+    [external, alertRev] = useState<number>(),
+    [editKey, bump] = useState(0)
+  const [filters, filter] = useState(emptyFilters),
+    [marked, mark] = useState<string[]>([]),
+    [folded, fold] = useState<string[]>([]),
+    [cascade, setCascade] = useState(false),
+    [restore, setRestore] = useState<number>()
+  const [manage, setManage] = useState(false)
   const input = useRef<HTMLInputElement>(null),
     graphInput = useRef<HTMLInputElement>(null),
     lock = useRef(false)
@@ -105,6 +120,21 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
     { graph, changes } = state,
     n = graph.nodes.find((n) => n.id === selected),
     prior = graph.nodes.find((p) => p.id === n?.previous)
+  const visible = visibleGraph(graph, filters, folded)
+  const deleting = cascade ? descendants(graph, marked) : new Set(marked)
+  function resetView() {
+    mark([])
+    fold([])
+    filter(emptyFilters())
+    fit((i) => i + 1)
+  }
+  function chooseMultiple(id: string) {
+    mark((current) => (current.includes(id) ? current.filter((x) => x !== id) : [...current, id]))
+    setManage(true)
+  }
+  function toggleTree(id: string) {
+    fold((current) => (current.includes(id) ? current.filter((x) => x !== id) : [...current, id]))
+  }
   const skills = graph.nodes.filter((s) => s.kind === 'skill' && s.id !== n?.id)
   const parts = n ? collect(graph, n.id).filter((p) => p.text.trim()) : [],
     prompt = render(parts, request)
@@ -134,6 +164,8 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
           list.find((s) => s.id === wanted) ??
           list[0]
       const data = w ? await api.read(w.id) : blank()
+      alertRev(undefined)
+      resetView()
       setSpaces(list)
       setProject(w?.id ?? '')
       update(data)
@@ -153,23 +185,61 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
     void refresh(origin ? '' : (localStorage.getItem(storageKey) ?? ''))
   }, [])
   useEffect(() => {
-    if (!project || draft) return
-    const timer = setInterval(() => {
-      void api
-        .read(project)
-        .then((latest) => {
-          if (latest.graph.rev !== state.graph.rev) {
-            update(latest)
-            message('检测到其他窗口修改，已载入最新画布。')
-          }
-        })
-        .catch(() => {})
-    }, 5000)
-    return () => clearInterval(timer)
-  }, [project, state.graph.rev, draft])
+    if (!project) return
+    let dead = false,
+      checking = false
+    async function check() {
+      if (checking || lock.current || document.hidden) return
+      checking = true
+      try {
+        const { rev } = await api.revision(project)
+        if (!dead && !lock.current) alertRev(rev !== graph.rev ? rev : undefined)
+      } catch {
+      } finally {
+        checking = false
+      }
+    }
+    const timer = setInterval(check, 8000)
+    window.addEventListener('focus', check)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      dead = true
+      clearInterval(timer)
+      window.removeEventListener('focus', check)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [project, graph.rev])
+  function resolveDraft(form: Input, copy: boolean) {
+    void guarded(async () => {
+      const latest = await api.read(project),
+        id = draft?.node?.id
+      const current = latest.graph.nodes.find((n) => n.id === id)
+      const keep = form.parents.filter((e) => latest.graph.nodes.some((n) => n.id === e.from))
+      const clone = copy || (!!id && !current)
+      const next = {
+        ...form,
+        parents: keep,
+        title: clone ? `${form.title} · 副本`.slice(0, 100) : form.title,
+      }
+      if (!latest.graph.nodes.some((n) => n.id === next.previous)) delete next.previous
+      update(latest)
+      alertRev(undefined)
+      edit({ input: next, node: clone ? undefined : current })
+      bump((i) => i + 1)
+      message(
+        (clone ? '已保留草稿为新节点，确认后另存。' : '已载入最新画布，保存前请比对当前正文。') +
+          (keep.length < form.parents.length ? ' 已移除失效引用。' : ''),
+      )
+    })
+  }
   async function change(action: Action) {
     const data = await api.change(project, graph.rev, action)
     update(data)
+    alertRev(undefined)
+    if (['remove', 'batch', 'undo', 'repair'].includes(action.type)) {
+      resetView()
+      if (!data.graph.nodes.some((v) => v.id === selected)) choose(data.graph.nodes.at(-1)?.id ?? '')
+    }
     if (action.type === 'create' || action.type === 'delete') choose(data.graph.nodes.at(-1)?.id ?? '')
     if (action.type === 'move' && Object.keys(action.positions).length > 1) fit((i) => i + 1)
   }
@@ -250,17 +320,24 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
     guarded(async () => {
       const result = await api.exportGraph(project, format)
       download(`grove-graph.${format === 'json' ? 'json' : 'md'}`, result.document)
+      show(undefined)
     })
+  function transfer(text?: string) {
+    setIncoming(text)
+    show('transfer')
+  }
   const importWholeGraph = (file: File) =>
     guarded(async () => {
-      const document = await file.text()
-      const check = await api.importGraph(project, graph.rev, document, true)
-      if (check.diff?.length) message(`导入预览：${check.diff.join('；')}`)
-      const result = await api.importGraph(project, graph.rev, document)
-      const data = await api.read(project)
-      update(data)
-      message(`已导入整图，rev ${result.rev ?? data.graph.rev}`)
+      if (file.size > 60 * 1024 * 1024) throw Error('文件过大，请使用 CLI')
+      transfer(await file.text())
     })
+  function oldData(id?: number) {
+    void guarded(async () => {
+      const data = await api.original(project, id)
+      download(`grove-${id ?? 'raw'}.json`, data.document)
+    })
+  }
+  const problems = [...state.issues, ...(state.limits ?? [])]
   return (
     <div className={origin ? 'gv gv-tab' : 'gv'}>
       <style>{css}</style>
@@ -293,6 +370,25 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
           <RefreshCw className={busy ? 'gv-spin' : ''} />
         </button>
         <div className="gv-spacer" />
+        <button
+          disabled={!ws || busy}
+          className={manage ? 'gv-on' : ''}
+          onClick={() => setManage(!manage)}
+        >
+          管理{marked.length ? ` · ${marked.length}` : ''}
+        </button>
+        <button
+          disabled={!ws || busy}
+          onClick={() => {
+            setRestore(undefined)
+            show('history')
+          }}
+        >
+          历史与撤销
+        </button>
+        <button disabled={!ws || busy} onClick={() => transfer()}>
+          批量提炼
+        </button>
         {origin && ws?.sessionIds.includes(origin) && (
           <button
             disabled={busy}
@@ -334,7 +430,7 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
             if (file) void importWholeGraph(file)
           }}
         />
-        <button disabled={!ws || busy} onClick={() => void exportWholeGraph('json')}>
+        <button disabled={!ws || busy} onClick={() => show('download')}>
           导出整图
         </button>
         <button disabled={!ws || busy} onClick={() => graphInput.current?.click()}>
@@ -349,6 +445,39 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
           新建节点
         </button>
       </header>
+      {ws && external !== undefined && (
+        <div className="gv-status" role="status">
+          其他窗口已写入版本 {external}，当前是 {graph.rev}。
+          <button disabled={busy || !!draft} onClick={() => void refresh()}>
+            载入最新
+          </button>
+        </div>
+      )}
+      {ws && !!problems.length && (
+        <div className="gv-status">
+          <span>
+            {problems[0].message} · 共 {problems.length} 项
+          </span>
+          <button onClick={() => show('repair')}>查看与修复</button>
+        </div>
+      )}
+      {ws && manage && (
+        <Management
+          graph={graph}
+          visible={visible}
+          filters={filters}
+          filter={filter}
+          marked={marked}
+          mark={mark}
+          reset={resetView}
+          busy={busy}
+          runAction={runChange}
+          remove={() => {
+            setCascade(false)
+            show('remove')
+          }}
+        />
+      )}
       {!ws ? (
         <div className="gv-empty">
           <h2>{busy ? '正在读取工作区…' : '请先在 DSH 添加项目'}</h2>
@@ -356,17 +485,13 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
         </div>
       ) : (
         <div className="gv-body">
-          {state.issues.length > 0 && (
-            <div className="gv-issues" role="alert">
-              <b>图数据需要修复</b>
-              {state.issues.slice(0, 6).map((issue, index) => (
-                <span key={`${issue.code}-${index}`}>{issue.message}</span>
-              ))}
-              <button onClick={() => void refresh()}>重新读取</button>
-            </div>
-          )}
           <Canvas
             state={state}
+            visible={visible}
+            marked={marked}
+            toggle={chooseMultiple}
+            folded={folded}
+            reset={resetView}
             selected={n}
             active={active}
             recenter={recenter}
@@ -384,7 +509,52 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
                   v{n.version} · {date(n.created)}
                 </small>
               </div>
-              <h2>{n.title}</h2>
+              <h2>{displayName(graph, n)}</h2>
+              <small className="gv-id" title={n.id}>
+                ID · {n.id}
+              </small>
+              {n.group || n.tags?.length ? (
+                <div className="gv-chips">
+                  {n.group && <b>{n.group}</b>}
+                  {n.tags?.map((t) => (
+                    <span key={t}>#{t}</span>
+                  ))}
+                </div>
+              ) : null}
+              <div className="gv-row">
+                <button onClick={() => chooseMultiple(n.id)}>
+                  {marked.includes(n.id) ? '取消选择' : '加入多选'}
+                </button>
+                {graph.nodes.some((m) => m.parents.some((p) => p.from === n.id)) && (
+                  <button onClick={() => toggleTree(n.id)}>
+                    {folded.includes(n.id) ? '展开子树' : '折叠子树'}
+                  </button>
+                )}
+              </div>
+              {!!n.sources?.length && (
+                <details>
+                  <summary>来源 · {n.sources.length}</summary>
+                  {n.sources.map((source, i) => (
+                    <div className="gv-source" key={i}>
+                      <button
+                        className="gv-list"
+                        disabled={!ws.sessionIds.includes(source.session)}
+                        title={source.session}
+                        onClick={() => api.open(source.session)}
+                      >
+                        <span>
+                          {source.title || catalog.byId[source.session]?.displayTitle || source.session}
+                        </span>
+                        <ArrowUpRight />
+                      </button>
+                      <small>
+                        {source.firstTurn ? `轮 ${source.firstTurn}–${source.lastTurn} · ` : ''}序号{' '}
+                        {source.first}–{source.last}
+                      </small>
+                    </div>
+                  ))}
+                </details>
+              )}
               {changes[n.id] && <p className="gv-warning">需复核 · {changes[n.id].join('、')}</p>}
               <div className="gv-copy">{n.text || '发送时填写本次要求'}</div>
               <div className="gv-row gv-actions">
@@ -396,7 +566,14 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
                   <Download />
                   导出
                 </button>
-                <button title="删除节点" onClick={() => show('delete')}>
+                <button
+                  title="删除节点"
+                  onClick={() => {
+                    mark([n.id])
+                    setCascade(false)
+                    show('remove')
+                  }}
+                >
                   <Trash2 />
                 </button>
               </div>
@@ -423,7 +600,7 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
                   const parent = graph.nodes.find((m) => m.id === e.from)!
                   return (
                     <button className="gv-list" key={e.from} onClick={() => choose(e.from)}>
-                      <span>{parent.title}</span>
+                      <span>{displayName(graph, parent)}</span>
                       <small>{{ full: '全文', summary: '摘要', off: '暂停' }[e.mode]}</small>
                       <ChevronRight />
                     </button>
@@ -447,14 +624,23 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
                 {n.runs.length === 0 && <p className="gv-muted">从此节点开始对话后，可随时返回。</p>}
                 {n.runs.map((r) => (
                   <div className="gv-row gv-session" key={r.session}>
-                    <button className="gv-list" title={r.digest} onClick={() => api.open(r.session)}>
+                    <button
+                      className="gv-list"
+                      title={r.digest}
+                      disabled={!ws.sessionIds.includes(r.session)}
+                      onClick={() => api.open(r.session)}
+                    >
                       <span>
                         {active.has(r.session) ? '运行中 · ' : ''}
                         {catalog.byId[r.session]?.displayTitle || date(r.time)}
                       </span>
                       <ArrowUpRight />
                     </button>
-                    <button title="从回复保存快照" onClick={() => create('snapshot', n, r.session)}>
+                    <button
+                      title="从回复保存快照"
+                      disabled={!ws.sessionIds.includes(r.session)}
+                      onClick={() => create('snapshot', n, r.session)}
+                    >
                       <Camera />
                     </button>
                   </div>
@@ -488,6 +674,9 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
       )}
       {draft && ws && (
         <Editor
+          key={editKey}
+          external={external !== undefined}
+          resolveDraft={resolveDraft}
           api={api}
           workspace={ws}
           graph={graph}
@@ -577,7 +766,7 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
               >
                 <Blocks />
                 <span>
-                  <b>{s.title}</b>
+                  <b>{displayName(graph, s)}</b>
                   <small>{s.summary || s.text.slice(0, 100)}</small>
                 </span>
                 <ChevronRight />
@@ -591,26 +780,141 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
           )}
         </Modal>
       )}
-      {panel === 'delete' && n && (
-        <Modal title="删除节点" close={close}>
+      {panel === 'transfer' && ws && (
+        <Transfer
+          api={api}
+          graph={graph}
+          ws={ws}
+          origin={origin && ws.sessionIds.includes(origin) ? origin : undefined}
+          initial={incoming}
+          close={close}
+          done={async (result) => {
+            const data = await api.read(project)
+            update(data)
+            alertRev(undefined)
+            show(undefined)
+            resetView()
+            choose(data.graph.nodes.at(-1)?.id ?? '')
+            message(
+              `版本 ${result.rev} · 新增 ${result.added} · 更新 ${result.replaced} · 删除 ${result.removed} · 未变 ${result.skipped}${result.backup ? ' · 备份 #' + result.backup : ''}`,
+            )
+          }}
+        />
+      )}
+      {panel === 'download' && (
+        <Modal title="导出整图" close={close}>
           <div className="gv-scroll">
-            将永久移除「{n.title}」及其在画布中的会话关联。原始 DSH 会话仍可从侧栏访问。
+            {graph.nodes.length} 个节点 · 版本 {graph.rev}。Markdown 包含可阅读的树和可重新导入的
+            JSON。会话仅保存来源与关联 ID。
+          </div>
+          <footer>
+            <button onClick={() => oldData()}>原始数据</button>
+            <button onClick={() => void exportWholeGraph('markdown')}>Markdown</button>
+            <button className="primary" onClick={() => void exportWholeGraph('json')}>
+              JSON
+            </button>
+          </footer>
+          {notice && <p className="gv-error">{notice}</p>}
+        </Modal>
+      )}
+      {panel === 'remove' && (
+        <Modal title="批量删除" close={close}>
+          <div className="gv-scroll">
+            <label className="gv-row">
+              <input type="checkbox" checked={cascade} onChange={(e) => setCascade(e.target.checked)} />
+              级联删除下游及关联的新版本（包括共享节点）
+            </label>
+            <p>将删除以下 {deleting.size} 个节点，保留 DSH 会话。可从历史撤销。</p>
+            {graph.nodes
+              .filter((v) => deleting.has(v.id))
+              .map((v) => (
+                <div key={v.id}>
+                  {displayName(graph, v)} {marked.includes(v.id) ? '' : ' · 下游'}
+                </div>
+              ))}
           </div>
           <footer>
             <button onClick={close}>取消</button>
             <button
               className="danger"
               disabled={busy}
-              onClick={() => void runChange({ type: 'delete', id: n.id })}
+              onClick={() => void runChange({ type: 'remove', ids: marked, cascade })}
             >
               确认删除
             </button>
           </footer>
-          {notice && (
-            <div className="gv-error" role="alert">
-              {notice}
-            </div>
-          )}
+          {notice && <p className="gv-error">{notice}</p>}
+        </Modal>
+      )}
+      {panel === 'repair' && (
+        <Modal title="检查与修复" close={close}>
+          <div className="gv-scroll">
+            <p>
+              当前预览保留了 {graph.nodes.length}{' '}
+              个有效节点。确认修复会保存这份预览，并备份原始数据。超限画布请逐步删除或缩短正文。
+            </p>
+            {problems.map((i, k) => (
+              <p key={k}>{i.message}</p>
+            ))}
+          </div>
+          <footer>
+            <button onClick={() => oldData()}>下载原文</button>
+            <button
+              disabled={busy || !state.issues.length}
+              className="primary"
+              onClick={() => void runChange({ type: 'repair' })}
+            >
+              确认修复
+            </button>
+          </footer>
+          {notice && <p className="gv-error">{notice}</p>}
+        </Modal>
+      )}
+      {panel === 'history' && (
+        <Modal title="历史与撤销" close={close}>
+          <div className="gv-scroll">
+            <p>保留最近 30 次写入之前的图。恢复操作会先备份当前图，并生成新版本。</p>
+            {!state.history?.length && <small>还没有写入记录</small>}
+            {state.history?.map((item, i) => (
+              <div key={item.id} className="gv-row gv-record">
+                <label className="gv-row">
+                  <input
+                    type="radio"
+                    name="backup"
+                    checked={restore === item.id}
+                    onChange={() => setRestore(item.id)}
+                  />
+                  {i === 0 ? '撤销上次操作 · ' : ''}v{item.rev} · {date(item.time)} ·{' '}
+                  {(
+                    {
+                      create: '新建',
+                      edit: '编辑',
+                      remove: '删除',
+                      delete: '删除',
+                      batch: '批量修改',
+                      move: '布局',
+                      repair: '修复',
+                      undo: '恢复',
+                      import: '导入',
+                      run: '关联会话',
+                    } as Record<string, string>
+                  )[item.action] ?? item.action}
+                </label>
+                <button onClick={() => oldData(item.id)}>下载</button>
+              </div>
+            ))}
+          </div>
+          <footer>
+            <button onClick={close}>取消</button>
+            <button
+              className="primary"
+              disabled={busy || restore === undefined}
+              onClick={() => void runChange({ type: 'undo', backup: restore! })}
+            >
+              恢复所选版本
+            </button>
+          </footer>
+          {notice && <p className="gv-error">{notice}</p>}
         </Modal>
       )}
       {panel === 'export' && n && (

@@ -28,14 +28,14 @@ model_name = "your-model-id"
 
 ## 验证与开发
 
-- `./dev.sh test` 运行 6 组无网络测试，覆盖版本锁定、去重、隔离、并发写保护、文件依赖、回复过滤与 Skill 往返。
+- `./dev.sh test` 运行无网络回归测试，覆盖版本锁定、去重、隔离、并发写保护、文件依赖、回复过滤与 Skill 往返。
 - `./dev.sh browser` 在默认演示工作区创建或复用「书店项目规范」并下载 Skill。`./dev.sh live` 通过真实模型运行两条分支和报告，已存在的示例节点会复用。请在专用 `example` 工作区执行，真实模型测试消耗调用额度。
 - `podman exec -e GROVE_LIVE=1 dsh-grove node tests/delegation.mjs` 从示例快照发起子代理委派。`podman exec dsh-grove node tests/verify.mjs` 检查已有示例的侧栏、会话页、回复读取和成果导出。`./dev.sh release` 构建、测试、打包到 `release/`。`./dev.sh check-release` 从 Linux 压缩包解压，在独立临时 profile 中运行安装脚本并通过浏览器检查插件。
 - `plugin/src/graph.ts` 管理 DAG 和上下文继承。`store.ts` 管理 SQLite 和文件指纹，`index.ts` 提供 DSH Connection 路由，`bridge.ts` 调用 DSH 会话服务。前端使用 TypeScript、React、SVG 和 DSH 的界面插槽。
 
 ## 发布与维护
 
-仓库根目录的 `package.json` 是在线安装入口。`plugin/package.json` 用于开发和独立打包。运行 `./dev.sh build` 后，提交 `plugin/dist/index.mjs` 和 `plugin/dist/client.js`。修改版本或插件清单时要同步两个入口。Git 安装直接读取提交中的产物，无需执行 `prepare`。
+仓库根目录的 `package.json` 是在线安装入口。`plugin/package.json` 用于开发和独立打包。运行 `./dev.sh build` 后，提交 `plugin/dist/index.mjs`、`plugin/dist/client.js` 和 `plugin/dist/grove.mjs`。修改版本或插件清单时要同步两个入口。Git 安装直接读取提交中的产物，无需执行 `prepare`。
 
 本机 Podman 的 `./dev.sh open` 会打开带登录信息的本地 DSH 页面。`./dev.sh url` 仅用于在自己的终端查看地址。开发环境的 `example/` 映射为 `/projects/example`，可把其他项目副本放入已忽略的 `example/projects/`，再在 DSH 中添加对应工作区。普通 Linux 用户可直接在 DSH 里添加服务器上的项目路径。
 
@@ -43,8 +43,6 @@ model_name = "your-model-id"
 
 `./dev.sh release` 生成 Linux 压缩包。将它解压到空目录，执行 `./install.sh`，再重启 DSH。目标环境需已有 Node、pnpm 和 DSH。自定义配置可以使用 `GROVE_PROFILE=my-web ./install.sh`。安装后保留本地包，供 pnpm 后续重装使用。
 
-## Agent 工具与批量会话
+## 批量工作流验收
 
-插件加载后，DSH 工具列表会出现 `grove`。它接受 `read`、`validate`、`export`、`import` 和 `sessions` 五种 action。`import` 支持 `dryRun: true`，正式写入会先创建 `graph.sqlite.before-import-<timestamp>.bak`；`sessions` 可指定 `sessionIds`、`maxEvents`、`includeTools` 和 `includeReasoning`，返回用户消息、助手回复、工具结果和推理片段的结构化列表。模型可以先调用 `sessions` 生成草稿，再调用 `grove import` 一次性导入几十个节点。
-
-`grove` 以当前 Agent 的 `session.header.cwd` 查找 DSH 工作区，只能读写当前项目。它不会向原始历史会话追加提炼消息。完整图 JSON/Markdown 可以从 Agent 工具、命令行和画布之间往返。
+`podman exec -e GROVE_BATCH=1 dsh-grove node tests/release.mjs --linked` 在独立临时 profile 中通过已安装的 CLI 写入夹具，并用 Chromium 验证 28 节点导入、筛选、删除、撤销和冲突另存。`podman exec -i -e GROVE_LIVE=1 dsh-grove node tests/release.mjs --linked < .key` 使用两个新建的演示会话验证模型草稿、来源记录、原会话消息数和一次提交。后者产生模型费用。用 Git 安装规格替换 `--linked` 可以验证线上包。批量操作参数见 [批量操作指南](batch.md)。

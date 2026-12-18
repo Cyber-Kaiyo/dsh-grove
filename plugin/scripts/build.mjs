@@ -25,3 +25,14 @@ await build({
   },
   footer: { js: 'return module.exports; }});' },
 })
+await build({
+  entryPoints: ['src/cli.ts'],
+  bundle: true,
+  platform: 'node',
+  target: 'node24',
+  format: 'esm',
+  outfile: 'dist/grove.mjs',
+  banner: { js: '#!/usr/bin/env node' },
+})
+const { chmodSync } = await import('node:fs')
+chmodSync('dist/grove.mjs', 0o755)

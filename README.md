@@ -14,13 +14,13 @@ Grove 是一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harne
 在 DSH 侧栏选择 **插件 → 添加插件 → 安装第三方插件**，将下面这行粘贴到「包名或地址」，点击 **安装**，然后选择 **立即启用**。
 
 ```text
-git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.2.1
+git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.3.0
 ```
 
 也可以在命令行安装到 Web 配置。
 
 ```sh
-dsh plugin --profile web add 'git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.2.1'
+dsh plugin --profile web add 'git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.3.0'
 dsh web
 ```
 
@@ -38,17 +38,23 @@ dsh web
 
 画布连线表示上下文来源，可选择全文、仅引用摘要或暂停。快照会固定保存时的上游版本。登记过的文件发生变化时，受影响的分支会标记为「需复核」。工作分支共享工作区文件，Skill 导入导出只包含 `SKILL.md`。
 
-Agent 可以直接调用内置 `grove` 工具批量 `read`、`validate`、`export`、`import` 和 `sessions`，不需要逐个点击节点。命令行也支持离线处理同一张 SQLite 图：
+## 批量整理项目
+
+- **批量提炼**：选择历史会话、轮次和消息范围，预览用户消息、助手回复和工具摘要。Grove 在新的 DSH 会话中生成草稿，审核后一次性导入。源会话只读。
+- **整图交换**：导入 [28 节点示例](./example/grove-28.json) 试试。支持 JSON 和 Markdown，默认按 ID 合并，先显示差异。每次写入前自动保留原图，最近 30 次可在「历史与撤销」查看。
+- **管理**：按分组、标签、类型、来源和日期筛选，支持多选、折叠子树与级联删除。检测到外部写入时可以载入最新或另存草稿。
+
+DSH Agent 可以直接调用 `grove` 工具。试着说：「用 grove 校验当前图，预览将这些记录按模块合并后的变化，等我核对后再写入。」命令行和 Agent 共用同一套图校验与版本检查，均无需浏览器 Cookie。
 
 ```sh
-grove validate --db ~/.dsh/profiles/web/grove/graph.sqlite --project /path/to/project
-grove export --db ~/.dsh/profiles/web/grove/graph.sqlite --project /path/to/project --format json --output grove.json
-grove import --db ~/.dsh/profiles/web/grove/graph.sqlite --project /path/to/project --input grove.json --dry-run
+# 在目标项目根目录执行。自定义 profile 可指定 DSH_PROFILE_DIR。
+GROVE="${DSH_PROFILE_DIR:-${DSH_HOME:-$HOME/.dsh}/profiles/web}/node_modules/.bin/grove"
+"$GROVE" validate
+"$GROVE" export --format markdown --output grove.md
+"$GROVE" import --input batch.json --dry-run
 ```
 
-导入会先创建 `graph.sqlite.before-import-<timestamp>.bak`，再写入整图。`sessions` 批量读取选定会话的用户消息、助手回复和工具摘要，适合交给 Agent 生成草稿节点；它不会向原会话追加消息。
-
-[使用指南](./docs/guide.md) · [开发、离线安装与备份](./docs/development.md) · [反馈问题](https://github.com/Cyber-Kaiyo/dsh-grove/issues)
+[批量导入、会话范围与恢复](./docs/batch.md) · [使用指南](./docs/guide.md) · [开发、离线安装与备份](./docs/development.md) · [反馈问题](https://github.com/Cyber-Kaiyo/dsh-grove/issues)
 
 ## 引用与鸣谢
 

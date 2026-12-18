@@ -20,7 +20,19 @@ export type Part = {
   files: Evidence[]
   abbreviated?: boolean
 }
+export type Source = {
+  session: string
+  first: number
+  last: number
+  firstTurn: number
+  lastTurn: number
+  title?: string
+  draft?: string
+  parent?: string
+}
+export type Meta = { group?: string; tags?: string[]; sources?: Source[] }
 export type Node = Part &
+  Meta &
   Point & {
     parents: Edge[]
     created: number
@@ -31,7 +43,7 @@ export type Node = Part &
   }
 export type Run = { session: string; time: number; digest: string }
 export type Graph = { rev: number; nodes: Node[] }
-export type Input = {
+export type Input = Meta & {
   kind: Kind
   title: string
   text: string
@@ -42,17 +54,29 @@ export type Input = {
   previous?: string
 }
 export type Action =
+  | { type: 'batch'; ids: string[]; group?: string; tags?: string[] }
+  | { type: 'remove'; ids: string[]; cascade: boolean }
+  | { type: 'undo'; backup: number }
+  | { type: 'repair' }
   | { type: 'create'; input: Input; position?: Point }
   | { type: 'edit'; id: string; input: Input; recheck?: boolean }
   | { type: 'delete'; id: string }
   | { type: 'move'; positions: Record<string, Point> }
   | { type: 'run'; id: string; session: string; digest: string }
-export type Workspace = { id: string; title: string; path: string; sessionIds: string[] }
+export type Workspace = {
+  id: string
+  title: string
+  path: string
+  sessionIds: string[]
+  children?: Record<string, string>
+}
 export type State = {
   graph: Graph
   changes: Record<string, string[]>
   head: string
   issues: GraphIssue[]
+  limits?: GraphIssue[]
+  history?: { id: number; rev: number; time: number; action: string }[]
 }
 export type GraphIssue = { level: 'error' | 'warning'; code: string; message: string; nodeId?: string }
 export type Validation = { graph: Graph; issues: GraphIssue[] }
@@ -62,134 +86,20 @@ export function getNode(graph: Graph, id: string) {
   if (!node) throw Error('节点不存在，请刷新画布')
   return node
 }
-function finite(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) < 1_000_000
-}
-function isKind(value: unknown): value is Kind {
-  return typeof value === 'string' && Object.hasOwn(labels, value)
-}
-function isMode(value: unknown): value is Mode {
-  return value === 'full' || value === 'summary' || value === 'off'
-}
-/** Salvage a graph edited outside Grove. Invalid nodes are quarantined; broken edges are paused. */
-export function validateGraph(input: unknown): Validation {
-  const issues: GraphIssue[] = []
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    return {
-      graph: newGraph(),
-      issues: [{ level: 'error', code: 'invalid_graph', message: '图数据不是 JSON 对象，已使用空图。' }],
-    }
-  }
-  const raw = input as Record<string, unknown>
-  const rev = Number.isSafeInteger(raw.rev) && Number(raw.rev) >= 0 ? Number(raw.rev) : 0
-  if (raw.rev !== rev)
-    issues.push({ level: 'warning', code: 'invalid_rev', message: '图版本无效，已重置为 0。' })
-  const nodes: Node[] = []
-  const ids = new Set<string>()
-  const rawNodes = Array.isArray(raw.nodes) ? raw.nodes : []
-  if (!Array.isArray(raw.nodes))
-    issues.push({ level: 'error', code: 'invalid_nodes', message: 'nodes 不是数组，已使用空节点列表。' })
-  for (const candidate of rawNodes) {
-    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
-      issues.push({ level: 'warning', code: 'invalid_node', message: '跳过非对象节点。' })
-      continue
-    }
-    const n = candidate as Record<string, unknown>
-    const id = typeof n.id === 'string' && n.id.length > 0 && n.id.length < 200 ? n.id : ''
-    if (
-      !id ||
-      ids.has(id) ||
-      !isKind(n.kind) ||
-      typeof n.title !== 'string' ||
-      !n.title.trim() ||
-      typeof n.text !== 'string' ||
-      typeof n.summary !== 'string' ||
-      !Number.isSafeInteger(n.version) ||
-      Number(n.version) < 1 ||
-      !finite(n.x) ||
-      !finite(n.y)
-    ) {
-      issues.push({
-        level: 'warning',
-        code: 'invalid_node',
-        message: `跳过损坏节点「${id || 'unknown'}」。`,
-        nodeId: id || undefined,
-      })
-      continue
-    }
-    ids.add(id)
-    const files = Array.isArray(n.files)
-      ? n.files.flatMap((file) => {
-          if (!file || typeof file !== 'object') return []
-          const f = file as Record<string, unknown>
-          return typeof f.path === 'string' && typeof f.hash === 'string'
-            ? [{ path: f.path, hash: f.hash }]
-            : []
-        })
-      : []
-    const parents = Array.isArray(n.parents)
-      ? n.parents.flatMap((edge) => {
-          if (!edge || typeof edge !== 'object') return []
-          const e = edge as Record<string, unknown>
-          return typeof e.from === 'string' && isMode(e.mode) ? [{ from: e.from, mode: e.mode }] : []
-        })
-      : []
-    nodes.push({
-      id,
-      title: n.title.trim(),
-      kind: n.kind,
-      text: n.text,
-      summary: n.summary,
-      version: Number(n.version),
-      files,
-      parents,
-      created: typeof n.created === 'number' ? n.created : Date.now(),
-      runs: Array.isArray(n.runs)
-        ? n.runs.flatMap((run) => {
-            if (!run || typeof run !== 'object') return []
-            const r = run as Record<string, unknown>
-            return typeof r.session === 'string' &&
-              typeof r.time === 'number' &&
-              typeof r.digest === 'string'
-              ? [{ session: r.session, time: r.time, digest: r.digest }]
-              : []
-          })
-        : [],
-      x: n.x,
-      y: n.y,
-      ...(typeof n.skillHeader === 'string' ? { skillHeader: n.skillHeader } : {}),
-      ...(typeof n.previous === 'string' ? { previous: n.previous } : {}),
-      ...(Array.isArray(n.frozen) ? { frozen: n.frozen as Part[] } : {}),
-    })
-  }
-  const kept = new Set(nodes.map((n) => n.id))
-  for (const node of nodes) {
-    const before = node.parents.length
-    node.parents = node.parents.filter((edge) => kept.has(edge.from) && edge.from !== node.id)
-    if (node.parents.length !== before)
-      issues.push({
-        level: 'warning',
-        code: 'broken_edge',
-        message: `节点「${node.title}」的坏连线已暂停。`,
-        nodeId: node.id,
-      })
-  }
-  const graph = { rev, nodes }
-  try {
-    for (const node of nodes) checkParents(graph, node.id, node.parents)
-  } catch {
-    issues.push({
-      level: 'error',
-      code: 'cycle',
-      message: '图中存在循环或无法解析的依赖，相关节点仍保留但需修复。',
-    })
-    for (const node of nodes) node.parents = []
-  }
-  return { graph, issues }
-}
 export function inputs(node: Node): Input {
   const { kind, title, text, summary, parents, files, skillHeader } = node
-  return { kind, title, text, summary, parents, paths: files.map((f) => f.path), skillHeader }
+  return {
+    kind,
+    title,
+    text,
+    summary,
+    parents,
+    group: node.group,
+    tags: node.tags,
+    sources: node.sources,
+    paths: files.map((f) => f.path),
+    skillHeader,
+  }
 }
 export function checkParents(graph: Graph, id: string, parents: Edge[]) {
   const index = new Map(graph.nodes.map((n) => [n.id, n]))
@@ -293,4 +203,38 @@ export function positionFor(graph: Graph, parents: Edge[]): Point {
   const y = base ? base.y + 150 : 0
   while (graph.nodes.some((n) => Math.abs(n.x - x) < 245 && Math.abs(n.y - y) < 135)) x += 264
   return { x, y }
+}
+
+export function descendants(graph: Graph, ids: string[]) {
+  const marked = new Set(ids)
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const n of graph.nodes)
+      if (
+        !marked.has(n.id) &&
+        (n.parents.some((p) => marked.has(p.from)) || (n.previous && marked.has(n.previous)))
+      ) {
+        marked.add(n.id)
+        changed = true
+      }
+  }
+  return marked
+}
+export function displayName(graph: Graph, n: Node) {
+  if (!graph.nodes.some((m) => m.id !== n.id && m.title === n.title)) return n.title
+  return `${n.title} · ${n.group ? n.group + ' / ' : ''}${n.id}`
+}
+export const limitBytes = 16 * 1024 * 1024
+export const limitNodes = 500
+export function validPath(name: string) {
+  if (
+    typeof name !== 'string' ||
+    name.length > 1024 ||
+    name.includes('\0') ||
+    name
+      .split('/')
+      .some((p) => !p || ['.', '..', '.git', '.key', '.env'].includes(p) || p.startsWith('.env.'))
+  )
+    throw Error('请填写项目内的普通文件相对路径')
 }

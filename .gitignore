@@ -18,3 +18,7 @@ release/
 !plugin/dist/client.js
 !plugin/dist/index.mjs
 example/projects/
+
+!plugin/dist/grove.mjs
+*.sqlite*
+*.bak

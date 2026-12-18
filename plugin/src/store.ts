@@ -2,8 +2,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { lstat, readFile, realpath, writeFile } from 'node:fs/promises'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { lstat, readFile, realpath } from 'node:fs/promises'
+import { relative, resolve } from 'node:path'
 import {
   checkParents,
   collect,
@@ -17,23 +17,15 @@ import {
   type Node,
   type Point,
   type State,
-  validateGraph,
+  validPath,
+  descendants,
+  type Validation,
   type Workspace,
 } from './graph.ts'
 
+import { validateGraph } from './validation.ts'
+import { importGraph, exportGraph, checkCapacity, type ImportOptions } from './codec.ts'
 const runFile = promisify(execFile)
-function validPath(name: string) {
-  if (
-    typeof name !== 'string' ||
-    name.length > 1024 ||
-    isAbsolute(name) ||
-    name.includes('\0') ||
-    name
-      .split('/')
-      .some((p) => !p || ['.', '..', '.git', '.key', '.env'].includes(p) || p.startsWith('.env.'))
-  )
-    throw Error('请填写项目内的普通文件相对路径')
-}
 async function fingerprint(root: string, path: string) {
   validPath(path)
   const file = resolve(root, path)
@@ -114,6 +106,9 @@ async function writeNode(
   }
   const node: Node = {
     id,
+    group: input.group,
+    tags: input.tags,
+    sources: input.sources,
     title,
     text,
     summary,
@@ -139,71 +134,169 @@ async function writeNode(
   }
   for (const n of graph.nodes) collect(graph, n.id)
 }
+const conflict = '画布已被其他窗口修改，请载入最新版本后重试或另存草稿。'
+const historySchema = `CREATE TABLE IF NOT EXISTS grove_history (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL,rev INTEGER NOT NULL, time INTEGER NOT NULL,action TEXT NOT NULL, data TEXT NOT NULL) STRICT;
+ CREATE INDEX IF NOT EXISTS grove_history_project ON grove_history(project,id DESC);`
+export type BatchOptions = ImportOptions & { rev?: number; dryRun?: boolean }
 export class Store {
   db: DatabaseSync
   readonly path: string
-  constructor(path: string) {
+  constructor(path: string, readonlyMode = false) {
     this.path = path
-    this.db = new DatabaseSync(path)
-    this.db.exec(`PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL;
-    CREATE TABLE IF NOT EXISTS grove_v1 (project TEXT PRIMARY KEY, rev INTEGER NOT NULL, data TEXT NOT NULL) STRICT;`)
+    this.db = new DatabaseSync(path, { readOnly: readonlyMode })
+    this.db.exec('PRAGMA busy_timeout=3000')
+    if (!readonlyMode)
+      this.db.exec(`PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS grove_v1 (project TEXT PRIMARY KEY, rev INTEGER NOT NULL, data TEXT NOT NULL) STRICT;${historySchema}`)
   }
-  read(ws: Workspace): Graph {
-    const row = this.db.prepare('SELECT data FROM grove_v1 WHERE project=?').get(ws.path)
-    if (!row) return newGraph()
-    try {
-      return validateGraph(JSON.parse(String(row.data))).graph
-    } catch {
-      return newGraph()
-    }
+  private raw(ws: Workspace) {
+    return this.db.prepare('SELECT rev,data FROM grove_v1 WHERE project=?').get(ws.path) as
+      { rev: number; data: string } | undefined
   }
-  readValidated(ws: Workspace): { graph: Graph; issues: ReturnType<typeof validateGraph>['issues'] } {
-    const row = this.db.prepare('SELECT data FROM grove_v1 WHERE project=?').get(ws.path)
+  revision(ws: Workspace) {
+    return Number(this.db.prepare('SELECT rev FROM grove_v1 WHERE project=?').get(ws.path)?.rev ?? 0)
+  }
+  read(ws: Workspace) {
+    return this.readValidated(ws).graph
+  }
+  readValidated(ws: Workspace): Validation {
+    const row = this.raw(ws)
     if (!row) return { graph: newGraph(), issues: [] }
     try {
-      return validateGraph(JSON.parse(String(row.data)))
-    } catch (error) {
+      const loaded = validateGraph(JSON.parse(row.data))
+      if (loaded.graph.rev !== row.rev)
+        loaded.issues.push({
+          code: 'rev_mismatch',
+          level: 'error',
+          message: `节点图版本 ${loaded.graph.rev} 与数据库版本 ${row.rev} 不一致，修复将以数据库为准`,
+        })
+      loaded.graph.rev = row.rev
+      return loaded
+    } catch {
       return {
-        graph: newGraph(),
+        graph: { rev: row.rev, nodes: [] },
         issues: [
-          {
-            level: 'error',
-            code: 'invalid_json',
-            message: `图数据不是有效 JSON：${error instanceof Error ? error.message : String(error)}`,
-          },
+          { code: 'invalid_json', level: 'error', message: '原图无法解析。请下载原文或恢复历史备份。' },
         ],
       }
     }
   }
-  async backup(ws: Workspace, target: string): Promise<void> {
-    const row = this.db.prepare('SELECT data FROM grove_v1 WHERE project=?').get(ws.path)
-    if (row) await writeFile(target, String(row.data), { mode: 0o600 })
+  history(ws: Workspace) {
+    if (
+      !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='grove_history'").get()
+    )
+      return []
+    return this.db
+      .prepare('SELECT id,rev,time,action FROM grove_history WHERE project=? ORDER BY id DESC LIMIT 30')
+      .all(ws.path) as NonNullable<State['history']>
+  }
+  async state(ws: Workspace) {
+    const { graph, issues } = this.readValidated(ws)
+    const cap = checkCapacity(graph)
+    return { ...(await inspectGraph(ws, graph, issues)), history: this.history(ws), limits: cap.issues }
+  }
+  original(ws: Workspace, backup?: number) {
+    const row =
+      backup === undefined
+        ? this.raw(ws)
+        : this.db.prepare('SELECT data FROM grove_history WHERE project=? AND id=?').get(ws.path, backup)
+    if (!row) throw Error('未找到原图或备份')
+    return String(row.data)
+  }
+  export(ws: Workspace, format: 'json' | 'markdown' = 'json') {
+    const { graph, issues } = this.readValidated(ws)
+    if (issues.length) throw Error('请先修复图，或选择下载原始数据')
+    return { rev: graph.rev, format, document: exportGraph(graph, format) }
+  }
+  import(ws: Workspace, document: string, options: BatchOptions = {}) {
+    const { graph: base, issues } = this.readValidated(ws)
+    if (options.rev !== undefined && options.rev !== base.rev) throw Error(conflict)
+    const { graph, ...report } = importGraph(document, base, options)
+    if (issues.length && options.mode !== 'replace') {
+      report.valid = false
+      report.issues.unshift({
+        code: 'needs_repair',
+        level: 'error',
+        message: '原图需要先修复，或用有效备份替换',
+      })
+    }
+    // Importing a document cannot grant access to another workspace's conversations.
+    if (ws.id !== 'offline')
+      for (const n of graph.nodes) {
+        const prev = base.nodes.find((old) => old.id === n.id)
+        if (
+          n.runs.some(
+            (r) =>
+              !ws.sessionIds.includes(r.session) && !prev?.runs.some((old) => old.session === r.session),
+          )
+        ) {
+          report.valid = false
+          report.issues.push({
+            level: 'error',
+            code: 'foreign_run',
+            nodeId: n.id,
+            message: `${n.id} 引用了其他工作区的会话。跨项目导入请清空 runs。`,
+          })
+        }
+      }
+    const result = {
+      ...report,
+      rev: base.rev,
+      written: false,
+      backup: 0,
+      ids: graph.nodes.map((n) => n.id),
+    }
+    if (!options.dryRun && options.rev === undefined) throw Error('正式导入需要提供预览时的 rev')
+    if (!report.valid || options.dryRun || (!report.diff.length && !issues.length)) return result
+    const saved = this.commit(ws, base.rev, graph, 'import')
+    return { ...result, written: true, backup: saved.backup, rev: saved.graph.rev }
   }
   async change(ws: Workspace, rev: number, a: Action) {
     const loaded = this.readValidated(ws)
-    const graph = loaded.graph
-    const conflict = '画布已被其他窗口修改，请刷新后重试'
+    let graph = loaded.graph
     if (rev !== graph.rev) throw Error(conflict)
-    if (
-      Buffer.byteLength(JSON.stringify(graph)) > 16 * 1024 * 1024 &&
-      a.type !== 'delete' &&
-      a.type !== 'edit'
-    ) {
-      throw Error('当前画布超过 16 MiB，请先删除或编辑节点瘦身')
-    }
+    if (loaded.issues.length && a.type !== 'repair' && a.type !== 'undo')
+      throw Error('原图需要修复，暂时只读。请先下载原文或确认修复。')
     switch (a.type) {
+      case 'repair':
+        if (
+          !loaded.issues.length ||
+          (!graph.nodes.length &&
+            loaded.issues.some((i) => i.code !== 'rev_mismatch' && i.code !== 'invalid_rev'))
+        )
+          throw Error('没有可安全修复的节点，请用备份替换')
+        break
+      case 'undo': {
+        const restore = validateGraph(JSON.parse(this.original(ws, a.backup)))
+        if (restore.issues.length) throw Error('此备份包含损坏节点，请下载原文后修复')
+        graph = restore.graph
+        break
+      }
       case 'create':
-        if (graph.nodes.length >= 500) throw Error('每个工作区最多 500 个节点')
         await writeNode(ws, graph, a.input, undefined, a.position)
         break
       case 'edit':
         await writeNode(ws, graph, a.input, getNode(graph, a.id), undefined, a.recheck)
         break
-      case 'delete': {
-        getNode(graph, a.id)
-        if (graph.nodes.some((n) => n.previous === a.id || n.parents.some((e) => e.from === a.id)))
-          throw Error('这个节点仍被引用，请先移除下游引用')
-        graph.nodes = graph.nodes.filter((n) => n.id !== a.id)
+      case 'batch': {
+        if (!Array.isArray(a.ids) || !a.ids.length) throw Error('先选择节点')
+        for (const id of a.ids) {
+          const n = getNode(graph, id)
+          if (a.group !== undefined) n.group = field(a.group, 80)
+          if (a.tags !== undefined) n.tags = [...new Set(a.tags.map((t) => field(t, 64)))]
+        }
+        break
+      }
+      case 'delete':
+      case 'remove': {
+        const ids = a.type === 'delete' ? [a.id] : a.ids
+        if (!Array.isArray(ids) || !ids.length) throw Error('先选择节点')
+        ids.forEach((id) => getNode(graph, id))
+        const remove = descendants(graph, ids)
+        if (remove.size > new Set(ids).size && (a.type === 'delete' || a.cascade !== true))
+          throw Error('仍被引用。请先移除下游引用或勾选级联删除')
+        graph.nodes = graph.nodes.filter((n) => !remove.has(n.id))
         break
       }
       case 'move':
@@ -211,36 +304,56 @@ export class Store {
         break
       case 'run': {
         if (!ws.sessionIds.includes(a.session)) throw Error('该会话不属于当前工作区')
-        const node = getNode(graph, a.id)
-        node.runs = [
+        const n = getNode(graph, a.id)
+        n.runs = [
           { session: a.session, time: Date.now(), digest: field(a.digest, 64) },
-          ...node.runs.filter((r) => r.session !== a.session),
+          ...n.runs.filter((r) => r.session !== a.session),
         ].slice(0, 100)
         break
       }
       default:
         throw Error('不支持的操作')
     }
-    graph.rev++
-    return this.writeGraph(ws, rev, graph)
+    return this.commit(ws, rev, graph, a.type).graph
   }
-  writeGraph(ws: Workspace, rev: number, graph: Graph): Graph {
-    if (graph.nodes.length > 500) throw Error('每个工作区最多 500 个节点')
+  private commit(ws: Workspace, rev: number, input: Graph, action: Action['type'] | 'import') {
+    if (!Number.isSafeInteger(rev) || rev < 0 || rev >= Number.MAX_SAFE_INTEGER)
+      throw Error('数据库版本号异常')
+    const { graph, issues } = validateGraph({ ...input, rev: rev + 1 })
+    if (issues.length) throw Error(issues[0].message)
+    const shrinking = ['delete', 'edit', 'remove', 'repair'].includes(action)
+    const cap = checkCapacity(graph, shrinking ? this.read(ws) : undefined)
+    if (cap.issues.length) throw Error(cap.issues[0].message)
     const data = JSON.stringify(graph)
-    if (Buffer.byteLength(data) > 16 * 1024 * 1024)
-      throw Error('当前画布超过 16 MiB，请精简知识或拆分工作区')
-    const updated =
-      rev === 0
-        ? this.db
-            .prepare(
-              'INSERT INTO grove_v1 VALUES(?,?,?) ON CONFLICT(project) DO UPDATE SET rev=excluded.rev,data=excluded.data WHERE grove_v1.rev=0',
-            )
-            .run(ws.path, graph.rev, data)
-        : this.db
-            .prepare('UPDATE grove_v1 SET rev=?,data=? WHERE project=? AND rev=?')
-            .run(graph.rev, data, ws.path, rev)
-    if (!updated.changes) throw Error('画布已被其他窗口修改，请刷新后重试')
-    return graph
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const row = this.raw(ws)
+      if ((row?.rev ?? 0) !== rev) throw Error(conflict)
+      const backup = Number(
+        this.db
+          .prepare('INSERT INTO grove_history(project,rev,time,action,data) VALUES(?,?,?,?,?)')
+          .run(ws.path, rev, Date.now(), action, row?.data ?? JSON.stringify(newGraph()))
+          .lastInsertRowid,
+      )
+      if (row)
+        this.db
+          .prepare('UPDATE grove_v1 SET rev=?,data=? WHERE project=? AND rev=?')
+          .run(graph.rev, data, ws.path, rev)
+      else
+        this.db
+          .prepare('INSERT INTO grove_v1(project,rev,data) VALUES(?,?,?)')
+          .run(ws.path, graph.rev, data)
+      this.db
+        .prepare(
+          'DELETE FROM grove_history WHERE project=? AND id NOT IN (SELECT id FROM grove_history WHERE project=? ORDER BY id DESC LIMIT 30)',
+        )
+        .run(ws.path, ws.path)
+      this.db.exec('COMMIT')
+      return { graph, backup }
+    } catch (e) {
+      this.db.exec('ROLLBACK')
+      throw e
+    }
   }
   close() {
     this.db.close()

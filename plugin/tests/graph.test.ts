@@ -72,7 +72,11 @@ test('overlapping saves cannot erase unrelated nodes, cycles and cross-project l
   const a = await create('scope', 'note'),
     b = await create('next', 'task', [a])
   await assert.rejects(edit(a, { parents: [{ from: b.id, mode: 'off' }] }), /循环/)
-  await assert.rejects(store.change(ws, 1, { type: 'delete', id: b.id }), /刷新/)
+  await assert.rejects(store.change(ws, 1, { type: 'delete', id: b.id }), /其他窗口/)
+  assert.deepEqual(
+    read().nodes.map((n) => n.id),
+    [a.id, b.id],
+  )
   const grant = { type: 'run' as const, id: a.id, session: 'elsewhere', digest: 'a' }
   await assert.rejects(store.change(ws, 2, grant), /工作区/)
   assert.equal(store.read({ ...ws, path: '/other' }).nodes.length, 0)
@@ -137,31 +141,29 @@ test('rev zero rows are initialized and can be saved normally', async (t) => {
 
 test('malformed graphs are salvaged with issues instead of blocking the workspace', async (t) => {
   const { store, ws } = setup(t)
-  store.db
-    .prepare('INSERT INTO grove_v1 VALUES(?,?,?)')
-    .run(
-      ws.path,
-      1,
-      JSON.stringify({
-        rev: 1,
-        nodes: [
-          {
-            id: 'n1',
-            title: 'bad edge',
-            text: 'x',
-            summary: 'x',
-            kind: 'note',
-            version: 1,
-            files: [],
-            parents: [{ from: 'missing', mode: 'full' }],
-            runs: [],
-            created: 1,
-            x: 0,
-            y: 0,
-          },
-        ],
-      }),
-    )
+  store.db.prepare('INSERT INTO grove_v1 VALUES(?,?,?)').run(
+    ws.path,
+    1,
+    JSON.stringify({
+      rev: 1,
+      nodes: [
+        {
+          id: 'n1',
+          title: 'bad edge',
+          text: 'x',
+          summary: 'x',
+          kind: 'note',
+          version: 1,
+          files: [],
+          parents: [{ from: 'missing', mode: 'full' }],
+          runs: [],
+          created: 1,
+          x: 0,
+          y: 0,
+        },
+      ],
+    }),
+  )
   const loaded = store.readValidated(ws)
   assert.equal(loaded.graph.nodes.length, 1)
   assert.ok(loaded.issues.some((issue) => issue.code === 'broken_edge'))
@@ -206,13 +208,42 @@ test('codec supports dry-run compatible JSON and Markdown exports', async () => 
   assert.equal(report.graph.nodes.length, 0)
 })
 
-test('an oversized graph can be reduced by deletion', async t => {
+test('an oversized graph can be reduced by deletion', async (t) => {
   const { store, ws, read } = setup(t)
   const huge = 'x'.repeat(9 * 1024 * 1024)
-  const graph = { rev: 1, nodes: [
-    { id: 'a', title: 'a', kind: 'note', text: huge, summary: '', files: [], parents: [], version: 1, created: 1, runs: [], x: 0, y: 0 },
-    { id: 'b', title: 'b', kind: 'note', text: huge, summary: '', files: [], parents: [], version: 1, created: 1, runs: [], x: 0, y: 0 },
-  ] }
+  const graph = {
+    rev: 1,
+    nodes: [
+      {
+        id: 'a',
+        title: 'a',
+        kind: 'note',
+        text: huge,
+        summary: '',
+        files: [],
+        parents: [],
+        version: 1,
+        created: 1,
+        runs: [],
+        x: 0,
+        y: 0,
+      },
+      {
+        id: 'b',
+        title: 'b',
+        kind: 'note',
+        text: huge,
+        summary: '',
+        files: [],
+        parents: [],
+        version: 1,
+        created: 1,
+        runs: [],
+        x: 0,
+        y: 0,
+      },
+    ],
+  }
   store.db.prepare('INSERT INTO grove_v1 VALUES(?,?,?)').run(ws.path, 1, JSON.stringify(graph))
   await assert.doesNotReject(store.change(ws, 1, { type: 'delete', id: 'b' }))
   assert.equal(read().nodes.length, 1)

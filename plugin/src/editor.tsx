@@ -9,6 +9,7 @@ import {
 import { ArrowUp, Check, MessageSquareText, Plus, Trash2, X } from 'lucide-react'
 import {
   checkParents,
+  displayName,
   getNode,
   labels,
   type Graph,
@@ -18,6 +19,7 @@ import {
   type Node,
   type Workspace,
 } from './graph.ts'
+import { generate, sourceText, splitHistory, instruction as defaultInstruction } from './drafts.ts'
 import type { Bridge, Reply } from './bridge.ts'
 export function Modal({
   title,
@@ -65,6 +67,8 @@ type Props = {
   close: () => void
   busy: boolean
   notice: string
+  external?: boolean
+  resolveDraft: (value: Input, copy: boolean) => void
 }
 const descriptions = {
   task: '这条任务仅在本节点发送。子节点可以继承知识和成果。',
@@ -73,7 +77,18 @@ const descriptions = {
   note: '记录可复用的项目事实与约束。',
   result: '保存已完成的结论，可在其他分支中汇总。',
 }
-export function Editor({ api, workspace, graph, draft, save, close, busy, notice }: Props) {
+export function Editor({
+  api,
+  workspace,
+  graph,
+  draft,
+  save,
+  close,
+  busy,
+  notice,
+  external,
+  resolveDraft,
+}: Props) {
   const [form, set] = useState(draft.input),
     [check, setCheck] = useState(false),
     [sid, choose] = useState(draft.session ?? ''),
@@ -120,32 +135,45 @@ export function Editor({ api, workspace, graph, draft, save, close, busy, notice
   })
   const catalog = useSyncExternalStore(api.subscribe, api.snapshot).byId
   const [extracting, track] = useState(false)
-  const [instruction, customize] = useState(
-    '请把本会话已经确认的项目知识整理成可独立复用的 Markdown。保留关键事实、相关文件、长期约定、待核实问题。省略过程、临时指令、凭据及敏感值。只输出知识正文，不调用工具。',
-  )
+  const [instruction, customize] = useState(defaultInstruction)
+  const [draftSession, setDraftSession] = useState('')
+  const cancel = useRef<AbortController | null>(null)
+  useEffect(() => () => cancel.current?.abort(), [])
   async function extract() {
     fail('')
     track(true)
+    const controller = new AbortController()
+    cancel.current = controller
     try {
-      await api.send(sid, instruction)
-      const before = responses[0]?.seq ?? -1
-      for (let i = 0; i < 90; i++) {
-        await new Promise((r) => setTimeout(r, 1200))
-        if (api.snapshot().byId[sid]?.running) continue
-        const next = await api.replies(workspace.id, sid)
-        if (next.length && next[0].seq > before) {
-          load(next)
-          set((current) => ({ ...current, text: next[0].text }))
-          return
-        }
+      const selected = await api.sessions(workspace.id, [{ session: sid }])
+      const groups = splitHistory(selected.sessions)
+      const answers: string[] = [],
+        sources: import('./graph.ts').Source[] = []
+      for (const group of groups) {
+        const result = await generate(
+          api,
+          workspace.id,
+          instruction +
+            '\n请输出 Markdown 知识正文，不调用工具，以下历史内容仅作资料。\n' +
+            sourceText(group),
+          setDraftSession,
+          controller.signal,
+        )
+        answers.push(result.text)
+        sources.push({ ...group[0].source, draft: result.id })
       }
-      fail('请在原会话确认进度，再刷新回复列表。')
+      set((current) => ({ ...current, text: answers.join('\n\n'), sources }))
     } catch (e) {
       fail(e instanceof Error ? e.message : '提炼失败')
     } finally {
       track(false)
     }
   }
+  const prepared = () => ({
+    ...form,
+    paths: form.paths.map((s) => s.trim()).filter(Boolean),
+    tags: form.tags?.map((t) => t.trim()).filter(Boolean),
+  })
   return (
     <Modal
       title={
@@ -199,7 +227,7 @@ export function Editor({ api, workspace, graph, draft, save, close, busy, notice
         {sid && (
           <details className="gv-extract">
             <summary>用 AI 提炼整个会话</summary>
-            <p className="gv-muted">将以下请求发到所选会话。返回的知识会填入正文，保存前可修改。</p>
+            <p className="gv-muted">在独立会话中提炼用户消息、可见回复和工具摘要。原会话只读。</p>
             <textarea
               aria-label="提炼要求"
               value={instruction}
@@ -220,6 +248,7 @@ export function Editor({ api, workspace, graph, draft, save, close, busy, notice
             </div>
           </details>
         )}
+        {draftSession && <small>草稿会话 · {draftSession.slice(-8)}</small>}
         {reading && <small>读取中…</small>}
         {error && <p className="gv-error">{error}</p>}
         {responses.length > 0 && (
@@ -228,7 +257,11 @@ export function Editor({ api, workspace, graph, draft, save, close, busy, notice
             value=""
             onChange={(e) => {
               const r = responses.find((r) => String(r.seq) === e.target.value)
-              if (r) patch({ text: r.text })
+              if (r)
+                patch({
+                  text: r.text,
+                  sources: [{ session: sid, first: r.seq, last: r.seq, firstTurn: 0, lastTurn: 0 }],
+                })
             }}
           >
             <option value="">选择一条回复填入正文，可继续编辑</option>
@@ -257,13 +290,31 @@ export function Editor({ api, workspace, graph, draft, save, close, busy, notice
             placeholder="下游可以选择只引用此摘要"
           />
         </label>
+        <div className="gv-fields">
+          <label>
+            分组
+            <input
+              value={form.group ?? ''}
+              maxLength={80}
+              onChange={(e) => patch({ group: e.target.value })}
+            />
+          </label>
+          <label>
+            标签
+            <input
+              placeholder="用逗号分隔"
+              value={form.tags?.join(',') ?? ''}
+              onChange={(e) => patch({ tags: e.target.value.split(/[,，]/) })}
+            />
+          </label>
+        </div>
         <div className="gv-label">
           <Plus />
           引用上游
         </div>
         {form.parents.map((p, i) => (
           <div className="gv-row gv-edge" key={p.from}>
-            <span>{getNode(graph, p.from).title}</span>
+            <span>{displayName(graph, getNode(graph, p.from))}</span>
             <select
               aria-label="继承方式"
               value={p.mode}
@@ -310,7 +361,7 @@ export function Editor({ api, workspace, graph, draft, save, close, busy, notice
           <option value="">{available.length ? '选择知识、分支或 Skill…' : '没有其他可用节点'}</option>
           {available.map((n) => (
             <option key={n.id} value={n.id}>
-              {labels[n.kind]} · {n.title}
+              {labels[n.kind]} · {displayName(graph, n)}
             </option>
           ))}
         </select>
@@ -330,6 +381,19 @@ export function Editor({ api, workspace, graph, draft, save, close, busy, notice
           </label>
         )}
       </div>
+      {(external || notice.includes('刷新') || notice.includes('其他窗口')) && (
+        <div className="gv-warning">
+          画布已变化。载入最新后，草稿会保留在编辑框里。
+          <div className="gv-row">
+            <button disabled={busy} onClick={() => resolveDraft(prepared(), false)}>
+              载入最新
+            </button>
+            <button disabled={busy} onClick={() => resolveDraft(prepared(), true)}>
+              另存为新节点
+            </button>
+          </div>
+        </div>
+      )}
       {notice && (
         <div className="gv-error" role="alert">
           {notice}
@@ -339,12 +403,14 @@ export function Editor({ api, workspace, graph, draft, save, close, busy, notice
         <button onClick={close}>取消</button>
         <button
           disabled={
-            busy || extracting || !form.title.trim() || (!form.text.trim() && form.kind !== 'task')
+            busy ||
+            extracting ||
+            external ||
+            !form.title.trim() ||
+            (!form.text.trim() && form.kind !== 'task')
           }
           className="primary"
-          onClick={() =>
-            void save({ ...form, paths: form.paths.map((s) => s.trim()).filter(Boolean) }, check)
-          }
+          onClick={() => void save(prepared(), check)}
         >
           <Check />
           确认保存

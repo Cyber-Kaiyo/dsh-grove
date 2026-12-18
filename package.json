@@ -1,6 +1,6 @@
 {
   "name": "dsh-grove",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Grove · 为 DeepSeek Harness 保存知识快照、分支对话与复用 Skill",
   "type": "module",
   "engines": {
@@ -19,7 +19,8 @@
     "CITATION.cff",
     "docs",
     "example/SKILL.md",
-    "scripts/grove-cli.mjs"
+    "scripts/grove-cli.mjs",
+    "example/grove-28.json"
   ],
   "exports": {
     ".": "./plugin/dist/index.mjs",

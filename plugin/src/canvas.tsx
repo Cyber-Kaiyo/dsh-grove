@@ -15,7 +15,16 @@ import {
   Layers,
   CornerDownLeft,
 } from 'lucide-react'
-import { getNode, labels, layout, type Node, type Point, type State } from './graph.ts'
+import {
+  displayName,
+  getNode,
+  labels,
+  layout,
+  type Graph,
+  type Node,
+  type Point,
+  type State,
+} from './graph.ts'
 export const icons = {
   note: BookOpen,
   task: GitBranch,
@@ -35,6 +44,11 @@ export function Badge({ node: n }: { node: Node }) {
 const W = 222,
   H = 116
 interface Props {
+  visible: Graph
+  marked: string[]
+  folded: string[]
+  toggle: (id: string) => void
+  reset: () => void
   state: State
   selected?: Node
   onSelect: (id: string) => void
@@ -47,6 +61,11 @@ interface Props {
 }
 export function Canvas({
   state,
+  visible,
+  marked,
+  folded,
+  toggle,
+  reset,
   selected,
   onSelect,
   move,
@@ -56,7 +75,8 @@ export function Canvas({
   recenter,
   active,
 }: Props) {
-  const { graph, changes } = state
+  const { changes } = state,
+    graph = visible
   const area = useRef<HTMLDivElement>(null)
   const [view, setView] = useState({ x: 40, y: 40, k: 1 })
   const [search, setSearch] = useState('')
@@ -120,6 +140,7 @@ export function Canvas({
     if (!t?.id) return
     if (moving && Math.abs(e.clientX - t.x) + Math.abs(e.clientY - t.y) > 4)
       move({ [t.id]: moving.point })
+    else if (e.ctrlKey || e.metaKey || e.shiftKey) toggle(t.id)
     else onSelect(t.id)
   }
   function pos(n: Node) {
@@ -132,7 +153,9 @@ export function Canvas({
     setView({ x: (el.clientWidth - W) / 2 - n.x, y: (el.clientHeight - H) / 2 - n.y, k: 1 })
   }
   const found = graph.nodes.filter((n) =>
-    [n.title, n.text, n.summary].some((s) => s.toLowerCase().includes(search.toLowerCase())),
+    [n.id, n.title, n.text, n.summary, n.group ?? '', ...(n.tags ?? [])].some((s) =>
+      s.toLowerCase().includes(search.toLowerCase()),
+    ),
   )
   return (
     <div
@@ -150,7 +173,12 @@ export function Canvas({
         drag(null)
       }}
     >
-      {!graph.nodes.length ? (
+      {!graph.nodes.length && state.graph.nodes.length ? (
+        <div className="gv-empty">
+          <p>没有符合条件的节点</p>
+          <button onClick={reset}>重置视图</button>
+        </div>
+      ) : !graph.nodes.length ? (
         <div className="gv-empty" onPointerDown={(e) => e.stopPropagation()}>
           <div className="gv-emblem">
             <Waypoints size={34} />
@@ -211,14 +239,15 @@ export function Canvas({
               return (
                 <button
                   key={n.id}
-                  className={`gv-card gv-${n.kind}${n.id === selected?.id ? ' selected' : ''}`}
+                  className={`gv-card gv-${n.kind}${n.id === selected?.id ? ' selected' : ''}${marked.includes(n.id) ? ' marked' : ''}`}
                   aria-pressed={n.id === selected?.id}
                   style={{ left: p.x, top: p.y, width: W, height: H }}
                   onPointerDown={(e) => down(e, n)}
                   onClick={(e) => {
                     if (e.detail === 0) onSelect(n.id)
                   }}
-                  onDoubleClick={() => edit(n)}
+                  onDoubleClick={() => edit(getNode(state.graph, n.id))}
+                  title={displayName(state.graph, n)}
                   data-node={n.title}
                 >
                   <span className="gv-between">
@@ -227,9 +256,18 @@ export function Canvas({
                       {n.frozen && <LockKeyhole size={12} />} v{n.version}
                     </small>
                   </span>
-                  <strong>{n.title}</strong>
+                  <strong>
+                    {marked.includes(n.id) ? '✓ ' : ''}
+                    {n.title}
+                  </strong>
                   <span className="gv-cardfoot">
-                    {stale ? (
+                    {folded.includes(n.id) ? (
+                      '已折叠 · 展开子树'
+                    ) : displayName(state.graph, n) !== n.title ? (
+                      <span title={n.id}>
+                        {n.group ?? ''} · {n.id.slice(-10)}
+                      </span>
+                    ) : stale ? (
                       <span className="gv-alert">
                         <AlertTriangle />
                         需复核 · {stale.length} 个文件
@@ -262,7 +300,7 @@ export function Canvas({
               <div className="gv-hits">
                 {found.map((n) => (
                   <button key={n.id} onClick={() => focus(n)}>
-                    {n.title}
+                    {displayName(state.graph, n)}
                     <CornerDownLeft />
                   </button>
                 ))}
@@ -284,7 +322,7 @@ export function Canvas({
             <button title="适应画布" onClick={fit}>
               <Expand />
             </button>
-            <button title="自动排列" onClick={() => move(layout(graph))}>
+            <button title="自动排列" onClick={() => move(layout(state.graph))}>
               <Layers />
               排列
             </button>

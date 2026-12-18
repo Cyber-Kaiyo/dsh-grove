@@ -795,3 +795,114 @@
   padding: 4px 8px;
   margin-left: auto;
 }
+.gv-management,
+.gv-status {
+  padding: 9px 18px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  flex: none;
+}
+.gv-management {
+  max-height: 30%;
+  overflow: auto;
+}
+.gv-management .gv-row,
+.gv-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.gv-status {
+  color: var(--warn);
+  justify-content: space-between;
+}
+.gv-management .gv-row + .gv-row {
+  margin-top: 7px;
+}
+.gv .gv-management :is(button, select, input),
+.gv .gv-status button {
+  padding: 5px 8px;
+  font-size: 12px;
+  max-width: 156px;
+}
+.gv .gv-on,
+.gv .gv-card.marked {
+  background: var(--hover);
+  border-color: var(--leaf);
+  box-shadow: 0 0 0 2px var(--leaf);
+}
+.gv-id,
+.gv-source {
+  overflow-wrap: anywhere;
+}
+.gv-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.gv-chips > * {
+  padding: 3px 7px;
+  border-radius: 7px;
+  background: var(--hover);
+  font-size: 12px;
+  color: var(--leaf);
+  overflow-wrap: anywhere;
+}
+.gv-record {
+  justify-content: space-between;
+}
+.gv-fields,
+.gv-ranges {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: 1fr 1fr;
+}
+.gv-ranges {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 6px;
+}
+.gv .gv-sessions {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  max-height: 250px;
+  overflow: auto;
+  padding: 8px 12px;
+  min-width: 0;
+}
+.gv .gv-sessions > div {
+  padding: 5px 0;
+}
+.gv-sessions .gv-row {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.gv-sessions small {
+  margin-left: auto;
+  flex: none;
+}
+.gv .gv-transfer pre {
+  max-height: 220px;
+  overflow: auto;
+}
+.gv .gv-transfer input:not([type='checkbox']) {
+  flex: 1;
+}
+.gv .gv-transfer .gv-json {
+  font:
+    12px/1.6 ui-monospace,
+    monospace;
+}
+.gv .gv-transfer .gv-row {
+  flex-wrap: wrap;
+}
+.gv .gv-modal footer {
+  flex-wrap: wrap;
+}
+.gv .gv-transfer summary {
+  cursor: pointer;
+}
+.gv .gv-modal:has(.gv-transfer) {
+  width: min(760px, 94vw);
+}

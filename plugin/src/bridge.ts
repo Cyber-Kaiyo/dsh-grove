@@ -1,3 +1,11 @@
+import type { ImportReport, ImportOptions } from './codec.ts'
+import type { Range, Selection } from './sessions.ts'
+export type Report = Omit<ImportReport, 'graph'> & {
+  written: boolean
+  rev: number
+  backup: number
+  ids: string[]
+}
 import type { ComponentType } from 'react'
 import type { Action, Workspace, State } from './graph.ts'
 type Result<T> = { ok: true; value: T } | { ok: false; error: { message: string } }
@@ -45,14 +53,17 @@ export function bridge(ctx: Client) {
     change: (w: string, rev: number, action: Action) => call<State>('change', w, { rev, action }),
     exportGraph: (w: string, format: 'json' | 'markdown') =>
       call<{ format: string; document: string }>('export', w, { format }),
-    importGraph: (w: string, rev: number, document: string, dryRun = false) =>
-      call<{ written: boolean; document?: string; rev?: number; diff: string[] }>('import', w, {
-        rev,
-        document,
-        dryRun,
-      }),
-    validateGraph: (w: string, document: string) =>
-      call<{ issues: unknown[] }>('validate', w, { document }),
+    revision: (w: string) => call<{ rev: number }>('revision', w),
+    original: (w: string, backup?: number) => call<{ document: string }>('original', w, { backup }),
+    sessions: (w: string, ranges: Range[], includeTools = true) =>
+      call<{ sessions: Selection[] }>('sessions', w, { ranges, includeTools }),
+    importGraph: (
+      w: string,
+      rev: number,
+      document: string,
+      dryRun = true,
+      options: ImportOptions = {},
+    ) => call<Report>('import', w, { rev, document, dryRun, ...options }),
     replies: (w: string, session: string) => call<Reply[]>('replies', w, { session }),
     subscribe: (handler: () => void) => ctx.sessions.list.subscribe(handler),
     snapshot: () => ctx.sessions.list.getSnapshot(),

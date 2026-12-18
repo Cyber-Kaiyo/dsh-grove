@@ -143,7 +143,7 @@ await web(async (p) => {
   await capture(cart, '购物车结论', /line_total|lineTotal/, '成果')
   await capture(receipt, '收据结论', /receiptLabel/, '成果')
   if (!(await card('review-brief').count())) {
-    await p.locator('.gv input[type=file]').setInputFiles('/projects/example/SKILL.md')
+    await p.locator('.gv input[accept=".md,text/markdown"]').setInputFiles('/projects/example/SKILL.md')
     await save()
   }
   if (!(await card(report).count())) {

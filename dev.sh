@@ -63,14 +63,14 @@ case "${1:-start}" in
     inside npm test
     inside npm pack --pack-destination /tmp
     mkdir -p release
-    podman cp "$name:/tmp/dsh-grove-0.2.1.tgz" release/
-    podman exec -w /tmp "$name" sha256sum dsh-grove-0.2.1.tgz > release/SHA256SUMS
-    COPYFILE_DISABLE=1 tar -czf release/grove-linux-0.2.1.tar.gz \
-      install.sh README.md LICENSE CITATION.cff plugin/NOTICE.md plugin/icon.png docs/development.md docs/guide.md release/SHA256SUMS release/dsh-grove-0.2.1.tgz \
+    podman cp "$name:/tmp/dsh-grove-0.3.0.tgz" release/
+    podman exec -w /tmp "$name" sha256sum dsh-grove-0.3.0.tgz > release/SHA256SUMS
+    COPYFILE_DISABLE=1 tar -czf release/grove-linux-0.3.0.tar.gz \
+      install.sh README.md LICENSE CITATION.cff plugin/NOTICE.md plugin/icon.png docs/development.md docs/guide.md docs/batch.md release/SHA256SUMS release/dsh-grove-0.3.0.tgz \
       docs/grove.png docs/session.png docs/example-report.md \
-      example/README.md example/SKILL.md example/src/cart.ts example/src/receipt.ts ;;
+      example/README.md example/SKILL.md example/grove-28.json example/src/cart.ts example/src/receipt.ts ;;
   check-release)
-    podman cp release/grove-linux-0.2.1.tar.gz "$name:/tmp/grove-release.tar.gz"
+    podman cp release/grove-linux-0.3.0.tar.gz "$name:/tmp/grove-release.tar.gz"
     check_dir=$(inside mktemp -d /tmp/grove-dist.XXXXXXXX)
     inside tar -xzf /tmp/grove-release.tar.gz -C "$check_dir"
     inside node tests/release.mjs "$check_dir" ;;
