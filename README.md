@@ -14,13 +14,13 @@ Grove 是一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harne
 在 DSH 侧栏选择 **插件 → 添加插件 → 安装第三方插件**，将下面这行粘贴到「包名或地址」，点击 **安装**，然后选择 **立即启用**。
 
 ```text
-git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.2.0
+git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.2.1
 ```
 
 也可以在命令行安装到 Web 配置。
 
 ```sh
-dsh plugin --profile web add 'git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.2.0'
+dsh plugin --profile web add 'git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.2.1'
 dsh web
 ```
 

@@ -8,6 +8,7 @@ await build({
   target: 'node24',
   format: 'esm',
   outfile: 'dist/index.mjs',
+  external: ['@deepseek-ai/*'],
 })
 await build({
   entryPoints: ['src/client.tsx'],

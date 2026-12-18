@@ -1,6 +1,6 @@
 {
   "name": "dsh-grove",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Grove · 为 DeepSeek Harness 保存知识快照、分支对话与复用 Skill",
   "type": "module",
   "engines": {
