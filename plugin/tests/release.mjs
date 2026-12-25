@@ -1,6 +1,6 @@
 // Exercise a packaged build in a separate DSH home. No API key is needed.
-import { mkdtemp, readFile, writeFile, rm, readdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdtemp, mkdir, realpath, readFile, writeFile, rm, readdir } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -8,15 +8,23 @@ import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
 import { redact } from './web.mjs'
-const home = await mkdtemp(join(tmpdir(), 'grove-package-'))
+import { localModel } from './canvas-browser.mjs'
+const home = await realpath(await mkdtemp(join(tmpdir(), 'grove-package-')))
 const env = { ...process.env, DSH_HOME: home }
+delete env.DSH_PROFILE_DIR
+const documentsDirectory = join(home, 'Documents')
+const project =
+  process.platform === 'darwin'
+    ? join(documentsDirectory, 'deepseek-harness', 'default-workspace')
+    : '/projects/example'
 const root = process.argv[2] ?? '/tmp/check-grove'
-let server, browser
+let server, browser, model
 try {
+  if (process.platform === 'darwin') await mkdir(project, { recursive: true })
   const gitSource = root.startsWith('git+')
   const linked = root === '--linked'
   if (linked)
-    execFileSync('dsh', ['plugin', '--profile', 'web', 'add', 'link:/opt/grove'], {
+    execFileSync('dsh', ['plugin', '--profile', 'web', 'add', `link:${resolve('.')}`], {
       env,
       stdio: 'inherit',
     })
@@ -41,7 +49,7 @@ try {
   }
   const cli = join(home, 'profiles/web/node_modules/.bin/grove')
   const query = (...args) =>
-    JSON.parse(execFileSync(cli, [...args, '--project', '/projects/example'], { env, encoding: 'utf8' }))
+    JSON.parse(execFileSync(cli, [...args, '--project', project], { env, encoding: 'utf8' }))
   const file = join(home, 'demo.json')
   await writeFile(file, JSON.stringify({ nodes: [{ id: 'demo', title: '演示', text: '已保存' }] }))
   assert.equal(query('import', '--input', file, '--dry-run').added, 1)
@@ -50,15 +58,18 @@ try {
   console.log('Installed CLI import, preview and export OK')
   // Supply a catalog so the DSH onboarding modal is dismissed, without an external model call.
   const patch = join(home, 'offline.yml')
+  const workspace = { id: 'workspace-controller', config: { documentsDirectory } }
+  if (process.env.GROVE_CANVAS === '1' && process.env.GROVE_LIVE !== '1') model = await localModel()
   const route = {
     api: 'openai-completions',
     apiKeyEnv: 'GROVE_OFFLINE',
-    baseURL: 'http://127.0.0.1:1/v1',
+    baseURL: model?.url ?? 'http://127.0.0.1:1/v1',
     models: [{ id: 'offline' }],
   }
   await writeFile(
     patch,
     JSON.stringify([
+      workspace,
       { id: 'llm-pi-ai', config: { providers: { fixture: route } } },
       { id: 'agent-default-model', config: { provider: 'fixture', model: 'offline' } },
     ]),
@@ -80,6 +91,7 @@ try {
     await writeFile(
       patch,
       JSON.stringify([
+        workspace,
         {
           id: 'llm-pi-ai',
           config: {
@@ -100,7 +112,7 @@ try {
   }
   server = spawn('dsh', ['web', '--patch', patch, '--port', '0', '--no-open'], {
     env,
-    cwd: '/projects/example',
+    cwd: project,
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   const url = await new Promise((resolve, reject) => {
@@ -122,7 +134,10 @@ try {
     })
   })
   browser = await chromium.launch({
-    executablePath: '/usr/bin/chromium',
+    executablePath:
+      process.platform === 'darwin'
+        ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+        : '/usr/bin/chromium',
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
   })
   const p = await browser.newPage({ locale: 'zh-CN' })
@@ -134,7 +149,7 @@ try {
   await button('继续')
     .click({ timeout: 5000 })
     .catch(() => {})
-  if (process.env.GROVE_BATCH !== '1' && process.env.GROVE_LIVE !== '1') {
+  if (!model && process.env.GROVE_BATCH !== '1' && process.env.GROVE_LIVE !== '1') {
     await button('Grove · 知识树').click({ timeout: 8000 })
     await p.locator('.gv-project').waitFor({ timeout: 8000 })
     await p.waitForFunction(() => !document.body.innerText.includes('正在读取工作区'))
@@ -145,7 +160,7 @@ try {
     try {
       await (
         await import('./batch-browser.mjs')
-      ).exercise(p, query, home, process.env.GROVE_LIVE === '1')
+      ).exercise(p, query, home, process.env.GROVE_LIVE === '1', project, model)
     } catch (e) {
       await p.screenshot({ path: '/tmp/grove-check.png' })
       console.log(
@@ -163,6 +178,7 @@ try {
   console.error(redact(e.message))
   process.exitCode = 1
 } finally {
+  model?.server.close()
   await browser?.close()
   if (server && server.exitCode === null && server.signalCode === null) {
     const closing = once(server, 'exit')

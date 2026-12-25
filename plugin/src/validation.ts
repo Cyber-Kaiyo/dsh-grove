@@ -89,9 +89,13 @@ function nodeShape(n: unknown): n is Node {
   )
     return false
   if (
+    (n.updated !== undefined && !integer(n.updated)) ||
+    (n.description !== undefined && !str(n.description, 8192)) ||
     (n.group !== undefined && !str(n.group, 80)) ||
     (n.tags !== undefined &&
-      (!Array.isArray(n.tags) || n.tags.length > 32 || !n.tags.every((t) => str(t, 64) && t.trim())))
+      (!Array.isArray(n.tags) ||
+        n.tags.length > 32 ||
+        !n.tags.every((t) => str(t, 64) && t.trim())))
   )
     return false
   if (
@@ -99,7 +103,8 @@ function nodeShape(n: unknown): n is Node {
     (!Array.isArray(n.sources) || n.sources.length > 100 || !n.sources.every(isSource))
   )
     return false
-  if (n.skillHeader !== undefined && (n.kind !== 'skill' || !str(n.skillHeader, 16384))) return false
+  if (n.skillHeader !== undefined && (n.kind !== 'skill' || !str(n.skillHeader, 16384)))
+    return false
   return true
 }
 // The returned view is safe to render. A nonempty issue list prevents ordinary writes.
@@ -126,7 +131,8 @@ export function validateGraph(input: unknown): Validation {
         continue
       }
       const n = { ...value, parents: [] as Edge[] }
-      if (!Array.isArray(value.parents)) issue('invalid_parents', `${n.id} 的 parents 不是数组`, n.id)
+      if (!Array.isArray(value.parents))
+        issue('invalid_parents', `${n.id} 的 parents 不是数组`, n.id)
       else
         for (const e of value.parents) {
           if (

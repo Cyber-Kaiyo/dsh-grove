@@ -13,16 +13,20 @@ import {
 } from './graph.ts'
 import { validateGraph, record, isId } from './validation.ts'
 import { isDeepStrictEqual } from 'node:util'
+import { changedFields, lintGraph } from './review.ts'
 export type ImportOptions = { mode?: 'merge' | 'replace'; autoLayout?: boolean }
 export type ImportReport = Validation &
   ReturnType<typeof graphDiff> & {
     valid: boolean
     bytes: number
+    warnings: GraphIssue[]
   }
 export function graphDiff(before: Graph, after: Graph, touched?: Set<string>) {
   const old = new Map(before.nodes.map((n) => [n.id, n]))
   const ids: string[] = [],
     diff: string[] = []
+  const textDiff: ReturnType<typeof changedFields> = []
+  let omitted = 0
   let added = 0,
     replaced = 0,
     skipped = 0
@@ -33,8 +37,13 @@ export function graphDiff(before: Graph, after: Graph, touched?: Set<string>) {
       if (!touched || touched.has(n.id)) skipped++
       continue
     }
-    if (prev) replaced++
-    else added++
+    if (prev) {
+      replaced++
+      for (const entry of changedFields(prev, n)) {
+        if (textDiff.length < 40) textDiff.push(entry)
+        else omitted++
+      }
+    } else added++
     ids.push(n.id)
     diff.push(`${prev ? '~' : '+'} ${n.title} [${n.id}]`)
   }
@@ -42,7 +51,7 @@ export function graphDiff(before: Graph, after: Graph, touched?: Set<string>) {
     ids.push(id)
     diff.push(`− ${n.title} [${id}]`)
   }
-  return { added, replaced, skipped, removed: old.size, ids, diff }
+  return { added, replaced, skipped, removed: old.size, ids, diff, textDiff, omitted }
 }
 export function exportGraph(graph: Graph, format: 'json' | 'markdown' = 'json') {
   const json = JSON.stringify(graph, null, 2) + '\n'
@@ -83,6 +92,7 @@ export function exportGraph(graph: Graph, format: 'json' | 'markdown' = 'json') 
         meta.filter(Boolean).join(' · '),
         parents.length && `上游：${parents.join('、')}`,
         n.summary && n.summary !== n.text && `> ${n.summary.replace(/\n/g, '\n> ')}`,
+        n.description && `详细描述：${n.description}`,
         n.text,
       ]
         .filter(Boolean)
@@ -188,6 +198,10 @@ export function importGraph(
       ...n,
       id,
     }
+    if (old) {
+      if (old.updated === undefined) delete item.updated
+      else item.updated = old.updated
+    }
     if (!old && n.x === undefined && n.y === undefined) place.add(id)
     if (Array.isArray(item.parents))
       item.parents = item.parents.map((p) =>
@@ -238,6 +252,8 @@ export function importGraph(
           error('locked_snapshot', `快照 ${n.id} 已锁定，请另存为新 ID`)
         if (!unchanged) n.version = Math.max(old.version + 1, n.version)
         else n.version = old.version
+        if (!unchanged || n.group !== old.group || !isDeepStrictEqual(n.tags, old.tags))
+          n.updated = Date.now()
       }
     }
     // Freeze in topological order, including when parents occur later in the document.
@@ -267,6 +283,7 @@ export function importGraph(
     graph,
     issues,
     valid: !issues.length,
+    warnings: issues.length ? [] : lintGraph(graph).filter((w) => seen.has(w.nodeId!)),
     bytes: cap.bytes,
     ...graphDiff(existing, issues.length ? existing : graph, seen),
   }

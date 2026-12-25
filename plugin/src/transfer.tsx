@@ -347,6 +347,32 @@ export function Transfer({ api, ws, graph, initial, origin, close, done }: Props
                   </p>
                 ))}
                 {preview.valid && <pre>{preview.diff.join('\n') || '没有需要写入的变更'}</pre>}
+                {!!preview.warnings.length && (
+                  <details>
+                    <summary>内容提醒 · {preview.warnings.length}</summary>
+                    {preview.warnings.map((w, i) => (
+                      <p key={i} className="gv-warning">
+                        {w.message}
+                      </p>
+                    ))}
+                  </details>
+                )}
+                {!!preview.textDiff.length && (
+                  <details open>
+                    <summary>字段变化 · {preview.textDiff.length + preview.omitted}</summary>
+                    {preview.textDiff.map((d, i) => (
+                      <div key={i}>
+                        <small>
+                          {d.id} · {d.field} · 第 {d.line} 行{d.truncated ? ' · 节选' : ''}
+                        </small>
+                        <pre>{`- ${d.before}\n+ ${d.after}`}</pre>
+                      </div>
+                    ))}
+                    {!!preview.omitted && (
+                      <small>另有 {preview.omitted} 处变动，建议分批核对。</small>
+                    )}
+                  </details>
+                )}
               </>
             )}
           </>

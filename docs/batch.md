@@ -38,7 +38,27 @@ Agent 使用 `{"action":"migrate"}` 预览 `suggestions`；可指定 `nodeIds` �
 {"action":"read","nodeIds":["project","wp1"]}
 ```
 
-两个选项可合用。指定任一选项时只返回 `graph`、全图节点数 `total` 和校验问题 `issues`。摘要视图保留标题、类型、版本、上游、分组、标签和最多 240 字符摘要；较长摘要会标 `summaryTruncated`。`parents` 可能指向未选节点。局部结果用于查询，不能拿来替换全图。对较大的整图，建议用 CLI 文件导出，避免 DSH 对单次工具结果的长度限制。
+两个选项可合用。查询返回 `graph`、`total`（整图）、`matched`（筛选后）、`returned`、`nextOffset`（末页为 null）和 `issues`。Agent 的 `read` 还返回当前 `project`、`db` 和 `rev`，不支持绕过工作区切换数据库。摘要默认 240 字符，较长时标 `summaryTruncated`；可指定 `maxSummaryChars`（0–8192）。`parents` 可能指向未选节点。局部结果不能拿来替换全图。
+
+```json
+{"action":"read","tag":"协议","group":"网络","kind":"note","updatedSince":0,"offset":0,"limit":20,"fields":["id","title","updated","summary","description"],"includeText":false}
+```
+
+各筛选条件取交集，按图中顺序返回。`updatedSince` 是含端点的 Unix 毫秒，旧节点回退到创建时间，修改内容或分组标签会更新，移动坐标不算。`fields` 为所需字段名列表。`maxTextChars` 取 0–131072，截断时标 `textTruncated`。限制正文、关闭正文或仅摘要时不返回快照的 `frozen` 正文。`description` 独立于继承使用的 `summary`，最多 8192 字符。`{"action":"context","nodeId":"wp1"}` 只读本分支真正继承的内容；后续用返回的 `nextOffset` 作为 `offset`。
+
+### 文件与局部更新
+
+Agent 以 `documentPath` 代替 `document`，例如 `{"action":"import","documentPath":"docs/graph.json"}`。只接受当前项目非隐藏路径下的普通 `.json`、`.md` 文件，不跟随符号链接，最多 60 MiB。确认时同时带上预览的 `documentHash`、`rev` 和 `dryRun:false`。`validate` 也接受文件。`{"action":"export","outputPath":"docs/graph.md"}` 先返回大小和版本，再加 `rev` 和 `dryRun:false` 写入；父目录须存在，不会覆盖同名文件。
+
+```json
+{"action":"patch","nodeId":"wp1","replaceText":{"from":"旧结论","to":"新结论"},"appendText":"\n\n## 最终报告\n已复核。","setSummary":"已复核"}
+```
+
+```json
+{"action":"patch","patches":[{"nodeId":"wp1","setTitle":"模块一","setDescription":"长说明","setGroup":"业务","setTags":["已复核"]},{"nodeId":"wp2","setParents":[{"from":"wp1","mode":"summary"}]}]}
+```
+
+`replaceText` 按字面精确匹配唯一位置，先替换再原样追加。批量修改按数组顺序合并，同一节点的内容版本只增加一次。只改已有 ID，不能原地改写快照内容。默认预览，确认时重复相同参数加 `dryRun:false` 和 `rev`，整批共用一个备份。`textDiff` 给出变动字段、行号和首尾相同部分之间的前后片段，最多 40 处、每侧 320 字符；`truncated` 和 `omitted` 标明省略。`validate` / 导入 / 修改的 `warnings` 是启发式建议（首行 H1、重复标题与标签、过长内容、摘要关键词、上游任务），不代表事实校验，不阻止正常保存。
 
 从 0.4 起，导入预览和写入报告的 `ids` **只列新增、更新和删除的 ID**。`diff` 以 `+`、`~`、`−` 区分操作。需要完整 ID 列表时用 `read` 的摘要视图。
 
@@ -49,6 +69,9 @@ DSH 安装后可直接运行 profile 内的可执行文件。下例适用于 Lin
 ```sh
 GROVE="${DSH_PROFILE_DIR:-${DSH_HOME:-$HOME/.dsh}/profiles/web}/node_modules/.bin/grove"
 "$GROVE" validate
+"$GROVE" read --input query.json
+"$GROVE" patch --input edits.json --dry-run
+"$GROVE" patch --input edits.json --rev 7
 "$GROVE" export --raw --output before.json
 "$GROVE" validate --input batch.json
 "$GROVE" import --input batch.json --layout --dry-run

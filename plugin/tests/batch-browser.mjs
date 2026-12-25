@@ -1,30 +1,40 @@
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-export async function exercise(p, query, home, live) {
+import { continueChat } from './web.mjs'
+import { canvasChecks } from './canvas-browser.mjs'
+export async function exercise(p, query, home, live, project, model) {
   const root = p.locator('.gv'),
     button = (name) => p.getByRole('button', { name, exact: true }).first(),
     click = (name) => button(name).click()
   const card = (name) => root.locator(`[data-node="${name}"]`).first()
   const modal = p.locator('.gv-modal')
-  await click('添加工作区')
-  await click('编辑路径')
-  await p.keyboard.press('Control+a')
-  await p.keyboard.type('/projects/example')
-  await p.keyboard.press('Enter')
-  await p
-    .getByText('src', { exact: true })
-    .first()
-    .waitFor({ timeout: 3000 })
-    .catch(() => {})
-  await click('打开')
-  await p.getByText('example', { exact: true }).first().waitFor()
+  if (process.platform === 'darwin') {
+    await p.getByText('默认工作区', { exact: true }).first().waitFor()
+  } else {
+    await click('添加工作区')
+    await click('编辑路径')
+    await p.keyboard.press('Control+a')
+    await p.keyboard.insertText(project)
+    await p.keyboard.press('Enter')
+    await p
+      .getByText('src', { exact: true })
+      .first()
+      .waitFor({ timeout: 3000 })
+      .catch(() => {})
+    await click('打开')
+    await p.getByText('example', { exact: true }).first().waitFor()
+  }
   await p.getByRole('button', { name: 'Grove · 知识树', exact: true }).first().click()
   await root.locator('.gv-top button.primary:enabled').waitFor()
-  console.log('Selected workspace', await root.locator('.gv-project select').getAttribute('title'))
-  if ((await root.locator('.gv-project select').getAttribute('title')) !== '/projects/example')
-    throw Error('Wrong workspace')
+  const selector = root.locator('.gv-project select')
+  if ((await selector.getAttribute('title')) !== project)
+    await selector.selectOption({ label: 'example' })
   await card('演示').waitFor()
+  console.log('Selected workspace', await root.locator('.gv-project select').getAttribute('title'))
+  if ((await root.locator('.gv-project select').getAttribute('title')) !== project)
+    throw Error('Wrong workspace')
+  if (model) return canvasChecks(p, query, home, model)
   if (live) {
     const names = ['实验甲', '实验乙']
     const findSession = async (id) => {
@@ -42,13 +52,10 @@ export async function exercise(p, query, home, live) {
     }
     if (process.env.GROVE_AGENT === '1') {
       await card('演示').click()
-      await click('预览并开始对话')
-      await p
-        .getByPlaceholder(/继续提问/)
-        .fill(
-          '验证 Grove 只读接口。只调用 grove 工具两次：先用 {"action":"sessions"} 获取目录；再取 active=true 的会话 ID，用 {"action":"sessions","sessionIds":["替换为该ID"],"includeTools":false,"firstTurn":1,"lastTurn":1,"maxEvents":1} 读取当前会话。完成后只回复 GROVE_CATALOG_DONE，不需要复述任何材料。',
-        )
-      await click('发送并打开')
+      await continueChat(
+        p,
+        '验证 Grove 只读接口。只调用 grove 工具两次：先用 {"action":"sessions"} 获取目录；再取 active=true 的会话 ID，用 {"action":"sessions","sessionIds":["替换为该ID"],"includeTools":false,"firstTurn":1,"lastTurn":1,"maxEvents":1} 读取当前会话。完成后只回复 GROVE_CATALOG_DONE，不需要复述任何材料。',
+      )
       await root.waitFor({ state: 'hidden' })
       await p.getByText('GROVE_CATALOG_DONE', { exact: true }).first().waitFor({ timeout: 90000 })
       const id = query('export').nodes[0].runs[0].session
@@ -68,9 +75,9 @@ export async function exercise(p, query, home, live) {
       assert.equal(catalog.sessions.filter((s) => s.active).length, 1)
       const current = catalog.sessions.find((s) => s.active)
       assert.equal(current.id, id)
-      assert.equal(current.turns, 1)
+      assert.equal(current.turns, 2)
       assert.ok(current.lastPromptAt > 0)
-      const page = results.find((r) => r.sessions[0]?.parts)?.sessions[0]
+      const page = results.find((r) => r.sessions?.[0]?.parts)?.sessions[0]
       const prompt = rows.find((e) => e.type === 'user/message' && e.data.source.kind === 'user')
       assert.equal(page.returned, 1)
       assert.equal(page.parts[0].role, 'user')
@@ -84,15 +91,12 @@ export async function exercise(p, query, home, live) {
     }
     for (const [i, name] of names.entries()) {
       await card('演示').click()
-      await click('预览并开始对话')
-      await p
-        .getByPlaceholder(/继续提问/)
-        .fill(
-          i
-            ? '演示项目 Birch 中金额按分存储。只回复「已记录实验乙」即可，不要调用工具。'
-            : '演示项目 Birch 中导出函数使用 camelCase 命名。只回复「已记录实验甲」即可，不要调用工具。',
-        )
-      await click('发送并打开')
+      await continueChat(
+        p,
+        i
+          ? '演示项目 Birch 中金额按分存储。只回复「已记录实验乙」即可，不要调用工具。'
+          : '演示项目 Birch 中导出函数使用 camelCase 命名。只回复「已记录实验甲」即可，不要调用工具。',
+      )
       await root.waitFor({ state: 'hidden' })
       await p
         .getByText('已记录' + name, { exact: true })
@@ -126,7 +130,7 @@ export async function exercise(p, query, home, live) {
     const material = await modal.locator('pre').innerText()
     assert.match(material, /camelCase/)
     assert.match(material, /金额/)
-    assert.equal(material.match(/#\d+ user\]/g)?.length, 2)
+    assert.equal(material.match(/#\d+ user\]/g)?.length, 4)
     assert.doesNotMatch(
       material,
       /<system-reminder>|skill-catalog|runtime-context|The user changed the approval policy/,

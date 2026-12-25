@@ -542,7 +542,11 @@ test('migration and Agent restore are revision-guarded, reversible and preserve 
   const after = store.read(ws)
   for (const [i, n] of before.nodes.entries()) {
     const suggestion = preview.suggestions.find((p: { id: string }) => p.id === n.id)
-    assert.deepEqual(after.nodes[i], { ...n, ...suggestion })
+    if (suggestion) {
+      const { updated, ...rest } = after.nodes[i]
+      assert.ok(updated && updated >= n.created)
+      assert.deepEqual(rest, { ...n, ...suggestion })
+    } else assert.deepEqual(after.nodes[i], n)
   }
   assert.equal((await run({ action: 'migrate' })).suggestions.length, 0)
   const history = await run({ action: 'history' })

@@ -3,6 +3,14 @@ import { readFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import net from 'node:net'
 
+export async function continueChat(page, text) {
+  await page.locator('.gv-info').getByRole('button', { name: '开启对话', exact: true }).click()
+  await page.locator('.gv').waitFor({ state: 'hidden' })
+  const composer = page.locator('[data-composer-input][contenteditable=true]').first()
+  await composer.fill(text)
+  await composer.press('Enter')
+}
+
 export const redact = (s) =>
   s.replace(/https?:\/\/\S+/g, '[url]').replace(/[a-zA-Z0-9_\-]{36,}/g, '[id]')
 export async function web(run) {

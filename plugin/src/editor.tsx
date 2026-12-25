@@ -15,6 +15,7 @@ import {
 import { generate, sourceText, splitHistory, instruction as defaultInstruction } from './drafts.ts'
 import type { Bridge, Reply } from './bridge.ts'
 import { useSessions } from './use-sessions.ts'
+import { reviewContent } from './review.ts'
 export function Modal({
   title,
   close,
@@ -90,6 +91,7 @@ export function Editor({
     [error, fail] = useState(''),
     [reading, wait] = useState(false)
   const { node } = draft
+  const warnings = reviewContent(form)
   const [round, refresh] = useState(0)
   function patch(v: Partial<Input>) {
     set({ ...form, ...v })
@@ -299,11 +301,24 @@ export function Editor({
           摘要
           <textarea
             rows={2}
+            maxLength={8192}
             value={form.summary}
             onChange={(e) => patch({ summary: e.target.value })}
             placeholder="下游可以选择只引用此摘要"
           />
         </label>
+        <details open={!!draft.input.description}>
+          <summary>详细描述</summary>
+          <label>
+            <textarea
+              aria-label="详细描述"
+              rows={4}
+              maxLength={8192}
+              value={form.description ?? ''}
+              onChange={(e) => patch({ description: e.target.value })}
+            />
+          </label>
+        </details>
         <div className="gv-fields">
           <label>
             分组
@@ -396,6 +411,11 @@ export function Editor({
             已复核本节点文件，更新内容哈希
           </label>
         )}
+        {warnings.map((w) => (
+          <p className="gv-warning" key={w.code}>
+            {w.message}
+          </p>
+        ))}
       </div>
       {(external || notice.includes('刷新') || notice.includes('其他窗口')) && (
         <div className="gv-warning">

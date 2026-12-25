@@ -14,6 +14,9 @@ import {
   AlertTriangle,
   Layers,
   CornerDownLeft,
+  Hand,
+  MousePointer2,
+  MessageSquarePlus,
 } from 'lucide-react'
 import {
   displayName,
@@ -43,16 +46,97 @@ export function Badge({ node: n }: { node: Node }) {
 }
 const W = 222,
   H = 116
+type View = Point & { k: number }
+type Gesture = Point & {
+  pointer: number
+  view: View
+  origins?: Map<string, Point>
+  id?: string
+  pan: boolean
+}
+type Box = { left: number; top: number; width: number; height: number }
+function box(t: Point, e: ReactPointerEvent, rect: DOMRect): Box {
+  return {
+    left: Math.min(t.x, e.clientX) - rect.left,
+    top: Math.min(t.y, e.clientY) - rect.top,
+    width: Math.abs(e.clientX - t.x),
+    height: Math.abs(e.clientY - t.y),
+  }
+}
+function positions(t: Gesture, dx: number, dy: number) {
+  return Object.fromEntries(
+    Array.from(t.origins!, ([id, p]) => [
+      id,
+      { x: Math.round(p.x + dx / t.view.k), y: Math.round(p.y + dy / t.view.k) },
+    ]),
+  )
+}
+
+// Tile in device pixels: fractional CSS gradient tiles can lose entire rows of dots.
+function Grid({ view }: { view: View }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  const current = useRef(view)
+  const draw = useRef<() => void>(() => {})
+  useLayoutEffect(() => {
+    const el = ref.current!
+    const ctx = el.getContext('2d')!
+    const dark = matchMedia('(prefers-color-scheme: dark)')
+    const tile = document.createElement('canvas')
+    let color = ''
+    draw.current = () => {
+      const { x, y, k } = current.current
+      const dpr = window.devicePixelRatio || 1
+      const w = Math.round(el.clientWidth * dpr),
+        h = Math.round(el.clientHeight * dpr)
+      if (!w || !h) return
+      if (el.width !== w) el.width = w
+      if (el.height !== h) el.height = h
+      const step = Math.round(Math.max(12, 22 * k) * dpr)
+      const ink = getComputedStyle(el).getPropertyValue('--dot').trim()
+      if (tile.width !== step || color !== ink) {
+        tile.width = tile.height = step
+        const brush = tile.getContext('2d')!
+        brush.fillStyle = color = ink
+        brush.arc(step / 2, step / 2, 1.1 * dpr, 0, Math.PI * 2)
+        brush.fill()
+      }
+      const dx = Math.round(x * dpr) % step,
+        dy = Math.round(y * dpr) % step
+      ctx.setTransform(1, 0, 0, 1, dx, dy)
+      ctx.clearRect(-dx, -dy, w, h)
+      ctx.fillStyle = ctx.createPattern(tile, 'repeat')!
+      ctx.fillRect(-dx, -dy, w, h)
+    }
+    const resize = new ResizeObserver(draw.current)
+    resize.observe(el)
+    window.addEventListener('resize', draw.current)
+    dark.addEventListener('change', draw.current)
+    return () => {
+      resize.disconnect()
+      window.removeEventListener('resize', draw.current)
+      dark.removeEventListener('change', draw.current)
+    }
+  }, [])
+  useLayoutEffect(() => {
+    current.current = view
+    draw.current()
+  }, [view])
+  return <canvas ref={ref} className="gv-grid" aria-hidden="true" />
+}
 interface Props {
   visible: Graph
   marked: string[]
+  mark: (ids: string[]) => void
   folded: string[]
   toggle: (id: string) => void
   reset: () => void
   state: State
   selected?: Node
   onSelect: (id: string) => void
-  move: (positions: Record<string, Point>) => void
+  move: (positions: Record<string, Point>, arrange?: boolean) => void
+  chat: (n: Node) => void
+  busy: boolean
+  locked: boolean
   add: () => void
   importFile: () => void
   edit: (n: Node) => void
@@ -63,12 +147,16 @@ export function Canvas({
   state,
   visible,
   marked,
+  mark,
   folded,
   toggle,
   reset,
   selected,
   onSelect,
   move,
+  chat,
+  busy,
+  locked,
   add,
   importFile,
   edit,
@@ -80,8 +168,11 @@ export function Canvas({
   const area = useRef<HTMLDivElement>(null)
   const [view, setView] = useState({ x: 40, y: 40, k: 1 })
   const [search, setSearch] = useState('')
-  const [moving, drag] = useState<{ id: string; point: Point } | null>(null)
-  const start = useRef<{ x: number; y: number; origin: Point; id?: string } | null>(null)
+  const [moving, drag] = useState<Record<string, Point> | null>(null)
+  const [pan, setPan] = useState(false)
+  const [selection, setSelection] = useState<Box>()
+  const start = useRef<Gesture | null>(null)
+  const index = new Map(graph.nodes.map((n) => [n.id, n]))
   function fit() {
     const el = area.current
     if (!el || !graph.nodes.length) return
@@ -113,6 +204,7 @@ export function Canvas({
     function wheel(e: WheelEvent) {
       if ((e.target as HTMLElement).closest('.gv-finder,.gv-tools')) return
       e.preventDefault()
+      if (start.current) return
       const rect = el.getBoundingClientRect()
       zoom(Math.exp(-0.0014 * e.deltaY), e.clientX - rect.left, e.clientY - rect.top)
     }
@@ -120,31 +212,74 @@ export function Canvas({
     return () => el.removeEventListener('wheel', wheel)
   }, [])
   function down(e: ReactPointerEvent, n?: Node) {
-    if (e.button !== 0) return
+    if ((e.button !== 0 && e.button !== 1) || start.current) return
     e.stopPropagation()
+    const hand = pan || e.button === 1
+    if (n && locked && !hand) return
+    if (e.button === 1) e.preventDefault()
     e.currentTarget.setPointerCapture(e.pointerId)
-    start.current = { x: e.clientX, y: e.clientY, origin: n ?? view, id: n?.id }
+    const group =
+      n && marked.includes(n.id) ? graph.nodes.filter((m) => marked.includes(m.id)) : n ? [n] : []
+    start.current = {
+      x: e.clientX,
+      y: e.clientY,
+      view,
+      id: n?.id,
+      pan: hand,
+      pointer: e.pointerId,
+      origins: !hand && n ? new Map(group.map((m) => [m.id, m])) : undefined,
+    }
   }
   function slide(e: ReactPointerEvent) {
     const t = start.current
-    if (!t) return
+    if (!t || t.pointer !== e.pointerId) return
     const dx = e.clientX - t.x,
       dy = e.clientY - t.y
-    if (t.id) drag({ id: t.id, point: { x: t.origin.x + dx / view.k, y: t.origin.y + dy / view.k } })
-    else setView({ ...view, x: t.origin.x + dx, y: t.origin.y + dy })
+    if (t.pan) setView({ ...t.view, x: t.view.x + dx, y: t.view.y + dy })
+    else if (t.origins) drag(positions(t, dx, dy))
+    else setSelection(box(t, e, area.current!.getBoundingClientRect()))
+  }
+  function cancel(e: ReactPointerEvent) {
+    if (start.current?.pointer !== e.pointerId) return
+    start.current = null
+    drag(null)
+    setSelection(undefined)
   }
   function release(e: ReactPointerEvent) {
     const t = start.current
-    start.current = null
-    drag(null)
-    if (!t?.id) return
-    if (moving && Math.abs(e.clientX - t.x) + Math.abs(e.clientY - t.y) > 4)
-      move({ [t.id]: moving.point })
-    else if (e.ctrlKey || e.metaKey || e.shiftKey) toggle(t.id)
-    else onSelect(t.id)
+    if (!t || t.pointer !== e.pointerId) return
+    cancel(e)
+    if (t.pan) return
+    const dx = e.clientX - t.x,
+      dy = e.clientY - t.y
+    const moved = Math.abs(dx) + Math.abs(dy) > 4
+    const extend = e.ctrlKey || e.metaKey || e.shiftKey
+    if (!t.id) {
+      const rect = box(t, e, area.current!.getBoundingClientRect())
+      const hits = moved
+        ? graph.nodes
+            .filter((n) => {
+              const x = t.view.x + n.x * t.view.k,
+                y = t.view.y + n.y * t.view.k
+              return (
+                x < rect.left + rect.width &&
+                x + W * t.view.k > rect.left &&
+                y < rect.top + rect.height &&
+                y + H * t.view.k > rect.top
+              )
+            })
+            .map((n) => n.id)
+        : []
+      mark(extend ? [...new Set([...marked, ...hits])] : hits)
+    } else if (moved) move(positions(t, dx, dy))
+    else if (extend) toggle(t.id)
+    else {
+      if (marked.length && !marked.includes(t.id)) mark([])
+      onSelect(t.id)
+    }
   }
   function pos(n: Node) {
-    return moving?.id === n.id ? moving.point : n
+    return moving?.[n.id] ?? n
   }
   function focus(n: Node) {
     onSelect(n.id)
@@ -153,26 +288,21 @@ export function Canvas({
     setView({ x: (el.clientWidth - W) / 2 - n.x, y: (el.clientHeight - H) / 2 - n.y, k: 1 })
   }
   const found = graph.nodes.filter((n) =>
-    [n.id, n.title, n.text, n.summary, n.group ?? '', ...(n.tags ?? [])].some((s) =>
-      s.toLowerCase().includes(search.toLowerCase()),
+    [n.id, n.title, n.text, n.summary, n.description ?? '', n.group ?? '', ...(n.tags ?? [])].some(
+      (s) => s.toLowerCase().includes(search.toLowerCase()),
     ),
   )
   return (
     <div
-      className="gv-canvas"
+      className={`gv-canvas${pan ? ' gv-pan' : ''}`}
       ref={area}
-      style={{
-        backgroundPosition: `${view.x}px ${view.y}px`,
-        backgroundSize: `${Math.max(12, 22 * view.k)}px ${Math.max(12, 22 * view.k)}px`,
-      }}
       onPointerDown={(e) => down(e)}
       onPointerMove={slide}
       onPointerUp={release}
-      onPointerCancel={() => {
-        start.current = null
-        drag(null)
-      }}
+      onPointerCancel={cancel}
+      onLostPointerCapture={cancel}
     >
+      <Grid view={view} />
       {!graph.nodes.length && state.graph.nodes.length ? (
         <div className="gv-empty">
           <p>没有符合条件的节点</p>
@@ -209,7 +339,7 @@ export function Canvas({
             <svg className="gv-wires" width="1" height="1">
               {graph.nodes.flatMap((n) =>
                 n.parents.map((p) => {
-                  const a = pos(getNode(graph, p.from)),
+                  const a = pos(index.get(p.from)!),
                     b = pos(n),
                     x = a.x + W / 2,
                     y = a.y + H,
@@ -217,7 +347,7 @@ export function Canvas({
                     bend = Math.max(21, Math.abs(b.y - y) * 0.5)
                   return (
                     <path
-                      key={p.from + n.id}
+                      key={JSON.stringify([p.from, n.id])}
                       d={`M ${x} ${y} C ${x} ${y + bend}, ${end} ${b.y - bend}, ${end} ${b.y}`}
                       fill="none"
                       stroke={
@@ -237,52 +367,92 @@ export function Canvas({
                 stale = changes[n.id],
                 running = n.runs.some((r) => active.has(r.session))
               return (
-                <button
+                <div
                   key={n.id}
-                  className={`gv-card gv-${n.kind}${n.id === selected?.id ? ' selected' : ''}${marked.includes(n.id) ? ' marked' : ''}`}
-                  aria-pressed={n.id === selected?.id}
+                  className={`gv-node${moving?.[n.id] ? ' moving' : ''}`}
                   style={{ left: p.x, top: p.y, width: W, height: H }}
-                  onPointerDown={(e) => down(e, n)}
-                  onClick={(e) => {
-                    if (e.detail === 0) onSelect(n.id)
-                  }}
-                  onDoubleClick={() => edit(getNode(state.graph, n.id))}
-                  title={displayName(state.graph, n)}
-                  data-node={n.title}
                 >
-                  <span className="gv-between">
-                    <Badge node={n} />
-                    <small>
-                      {n.frozen && <LockKeyhole size={12} />} v{n.version}
-                    </small>
-                  </span>
-                  <strong>
-                    {marked.includes(n.id) ? '✓ ' : ''}
-                    {n.title}
-                  </strong>
-                  <span className="gv-cardfoot">
-                    {folded.includes(n.id) ? (
-                      '已折叠 · 展开子树'
-                    ) : displayName(state.graph, n) !== n.title ? (
-                      <span title={n.id}>
-                        {n.group ?? ''} · {n.id.slice(-10)}
-                      </span>
-                    ) : stale ? (
-                      <span className="gv-alert">
-                        <AlertTriangle />
-                        需复核 · {stale.length} 个文件
-                      </span>
-                    ) : running ? (
-                      <span className="gv-live">运行中</span>
-                    ) : n.runs.length ? (
-                      `${n.runs.length} 个会话`
-                    ) : (
-                      n.summary || n.text || '待开始'
-                    )}
-                  </span>
-                </button>
+                  <button
+                    className={`gv-card gv-${n.kind}${n.id === selected?.id ? ' selected' : ''}${marked.includes(n.id) ? ' marked' : ''}`}
+                    aria-pressed={n.id === selected?.id}
+                    onPointerDown={(e) => down(e, n)}
+                    onClick={(e) => {
+                      if (e.detail === 0) onSelect(n.id)
+                    }}
+                    onDoubleClick={() => !pan && !busy && edit(getNode(state.graph, n.id))}
+                    title={displayName(state.graph, n)}
+                    data-node={n.title}
+                  >
+                    <span className="gv-between">
+                      <Badge node={n} />
+                      <small>
+                        {n.frozen && <LockKeyhole size={12} />} v{n.version}
+                      </small>
+                    </span>
+                    <strong>
+                      {marked.includes(n.id) ? '✓ ' : ''}
+                      {n.title}
+                    </strong>
+                    <span className="gv-cardfoot">
+                      {folded.includes(n.id) ? (
+                        '已折叠 · 展开子树'
+                      ) : displayName(state.graph, n) !== n.title ? (
+                        <span title={n.id}>
+                          {n.group ?? ''} · {n.id.slice(-10)}
+                        </span>
+                      ) : stale ? (
+                        <span className="gv-alert">
+                          <AlertTriangle />
+                          需复核 · {stale.length} 个文件
+                        </span>
+                      ) : running ? (
+                        <span className="gv-live">运行中</span>
+                      ) : n.runs.length ? (
+                        `${n.runs.length} 个会话`
+                      ) : (
+                        n.summary || n.text || '待开始'
+                      )}
+                    </span>
+                  </button>
+                  {!pan && (
+                    <button
+                      className="gv-card-chat"
+                      title="开启对话"
+                      aria-label={`开启对话：${n.title}`}
+                      disabled={busy}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => chat(n)}
+                    >
+                      <MessageSquarePlus />
+                    </button>
+                  )}
+                </div>
               )
             })}
+          </div>
+          {selection && <div className="gv-marquee" style={selection} />}
+          <div
+            className="gv-modes"
+            role="group"
+            aria-label="画布模式"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <button
+              title="移动节点 / 框选"
+              aria-label="移动节点"
+              aria-pressed={!pan}
+              onClick={() => setPan(false)}
+            >
+              <MousePointer2 />
+            </button>
+            <button
+              title="移动画布"
+              aria-label="移动画布"
+              aria-pressed={pan}
+              onClick={() => setPan(true)}
+            >
+              <Hand />
+            </button>
           </div>
           <div className="gv-finder" onPointerDown={(e) => e.stopPropagation()}>
             <Search />
@@ -322,7 +492,11 @@ export function Canvas({
             <button title="适应画布" onClick={fit}>
               <Expand />
             </button>
-            <button title="自动排列" onClick={() => move(layout(state.graph))}>
+            <button
+              title="自动排列"
+              disabled={locked}
+              onClick={() => move(layout(state.graph), true)}
+            >
               <Layers />
               排列
             </button>

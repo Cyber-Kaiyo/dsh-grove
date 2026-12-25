@@ -18,8 +18,9 @@ bootstrap() {
     inside apt-get update
     podman exec -e DEBIAN_FRONTEND=noninteractive "$name" apt-get install -y --no-install-recommends git ca-certificates ripgrep chromium fonts-noto-cjk
   fi
-  if ! inside sh -c 'command -v dsh && command -v pnpm' >/dev/null; then
-    inside npm install -g --no-audit --no-fund pnpm@10.32.1 @deepseek-ai/dsh@0.3.0-rc.3
+  local target=${DSH_VERSION:-0.4.0-alpha.1}
+  if ! inside which pnpm >/dev/null || [[ $(inside dsh --version 2>/dev/null) != *"$target"* ]]; then
+    inside npm install -g --no-audit --no-fund pnpm@10.32.1 "@deepseek-ai/dsh@$target"
   fi
   inside npm ci --no-fund --no-audit
   inside npm run build
@@ -61,16 +62,18 @@ case "${1:-start}" in
   release)
     inside npm run build
     inside npm test
+    version=$(inside node -p 'require("./package.json").version')
     inside npm pack --pack-destination /tmp
     mkdir -p release
-    podman cp "$name:/tmp/dsh-grove-0.4.0.tgz" release/
-    podman exec -w /tmp "$name" sha256sum dsh-grove-0.4.0.tgz > release/SHA256SUMS
-    COPYFILE_DISABLE=1 tar -czf release/grove-linux-0.4.0.tar.gz \
-      install.sh README.md LICENSE CITATION.cff plugin/NOTICE.md plugin/icon.png docs/development.md docs/guide.md docs/batch.md release/SHA256SUMS release/dsh-grove-0.4.0.tgz \
+    podman cp "$name:/tmp/dsh-grove-$version.tgz" release/
+    podman exec -w /tmp "$name" sha256sum "dsh-grove-$version.tgz" > release/SHA256SUMS
+    COPYFILE_DISABLE=1 tar -czf "release/grove-linux-$version.tar.gz" \
+      install.sh README.md LICENSE CITATION.cff plugin/NOTICE.md plugin/icon.png docs/development.md docs/guide.md docs/batch.md release/SHA256SUMS "release/dsh-grove-$version.tgz" \
       docs/grove.png docs/session.png docs/example-report.md \
       example/README.md example/SKILL.md example/grove-28.json example/src/cart.ts example/src/receipt.ts ;;
   check-release)
-    podman cp release/grove-linux-0.4.0.tar.gz "$name:/tmp/grove-release.tar.gz"
+    version=$(inside node -p 'require("./package.json").version')
+    podman cp "release/grove-linux-$version.tar.gz" "$name:/tmp/grove-release.tar.gz"
     check_dir=$(inside mktemp -d /tmp/grove-dist.XXXXXXXX)
     inside tar -xzf /tmp/grove-release.tar.gz -C "$check_dir"
     inside node tests/release.mjs "$check_dir" ;;

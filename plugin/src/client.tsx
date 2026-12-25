@@ -1,31 +1,32 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ArrowUpRight,
   Blocks,
   Camera,
   ChevronRight,
   Download,
-  FileText,
   Folder,
   GitBranch,
   GitFork,
   History,
   Link2,
+  MessageSquarePlus,
+  PanelRightOpen,
   Pencil,
-  Play,
   Plus,
   RefreshCw,
-  Send,
   Trash2,
   Upload,
   X,
 } from 'lucide-react'
-import { bridge, type Bridge, type Client } from './bridge.ts'
+import { bridge, knowledgePrompt, type Bridge, type Client } from './bridge.ts'
+import { Inspector } from './inspector.tsx'
 import {
   collect,
   displayName,
   descendants,
   inputs,
+  knowledge,
   labels,
   newGraph,
   render,
@@ -33,6 +34,7 @@ import {
   type Input,
   type Kind,
   type Node,
+  type Point,
   type State,
   type Workspace,
 } from './graph.ts'
@@ -42,6 +44,7 @@ import { Editor, Modal, type Draft } from './editor.tsx'
 import { Transfer } from './transfer.tsx'
 import { Management, visibleGraph, emptyFilters } from './management.tsx'
 import type { Suggestion } from './metadata.ts'
+import { estimateTokens } from './review.ts'
 import css from './style.css'
 
 export const inject = ['slots', 'connection', 'sessions', 'uiWorkspace']
@@ -96,9 +99,7 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
     [busy, wait] = useState(false),
     [notice, message] = useState(''),
     [draft, edit] = useState<Draft>(),
-    [request, ask] = useState(''),
     [panel, show] = useState<
-      | 'run'
       | 'export'
       | 'compare'
       | 'reuse'
@@ -119,10 +120,17 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
     [cascade, setCascade] = useState(false),
     [restore, setRestore] = useState<number>()
   const [manage, setManage] = useState(false)
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('grove.collapsed') === '1')
+  function toggleInspector() {
+    setCollapsed(!collapsed)
+    localStorage.setItem('grove.collapsed', collapsed ? '0' : '1')
+  }
+  const [budget, setBudget] = useState(() => Number(localStorage.getItem('grove.budget')) || 32768)
   const [suggestions, propose] = useState<Suggestion[]>([])
   const [accepted, accept] = useState<string[]>([])
   const input = useRef<HTMLInputElement>(null),
     graphInput = useRef<HTMLInputElement>(null),
+    moves = useRef<Record<string, Point> | null>(null),
     lock = useRef(false)
   const catalog = useSyncExternalStore(api.subscribe, api.snapshot)
   const active = new Set(
@@ -150,8 +158,11 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
     fold((current) => (current.includes(id) ? current.filter((x) => x !== id) : [...current, id]))
   }
   const skills = graph.nodes.filter((s) => s.kind === 'skill' && s.id !== n?.id)
-  const parts = n ? collect(graph, n.id).filter((p) => p.text.trim()) : [],
-    prompt = render(parts, request)
+  const { tokens, versions } = useMemo(() => {
+    if (!n) return { tokens: 0, versions: false }
+    const context = knowledge(graph, n.id)
+    return { tokens: estimateTokens(context.text), versions: context.versions }
+  }, [graph, n])
   async function guarded(fn: () => Promise<void>) {
     if (lock.current) return
     lock.current = true
@@ -257,7 +268,35 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
     }
     if (action.type === 'create' || action.type === 'delete')
       choose(data.graph.nodes.at(-1)?.id ?? '')
-    if (action.type === 'move' && Object.keys(action.positions).length > 1) fit((i) => i + 1)
+  }
+  function move(positions: Record<string, Point>, arrange = false) {
+    if (lock.current && !moves.current) return
+    const saving = moves.current !== null
+    moves.current = { ...moves.current, ...positions }
+    update((s) => ({
+      ...s,
+      graph: {
+        ...s.graph,
+        nodes: s.graph.nodes.map((v) => (positions[v.id] ? { ...v, ...positions[v.id] } : v)),
+      },
+    }))
+    if (arrange) fit((i) => i + 1)
+    if (saving) return
+    // Coalesce drops during an RPC. Only publish an acknowledgement after the queue drains.
+    void guarded(async () => {
+      let saved = state
+      try {
+        while (moves.current && Object.keys(moves.current).length) {
+          const batch = moves.current
+          moves.current = {}
+          saved = await api.change(project, saved.graph.rev, { type: 'move', positions: batch })
+          alertRev(undefined)
+        }
+      } finally {
+        moves.current = null
+        update(saved)
+      }
+    })
   }
   const runChange = (action: Action) =>
     guarded(async () => {
@@ -289,33 +328,30 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
     const input = inputs(node)
     edit(node.frozen ? { input: { ...input, previous: node.id } } : { node, input })
   }
-  function openRun() {
-    ask('')
-    show('run')
-  }
-  function launch() {
-    return guarded(async () => {
-      if (!n) return
+  function startChat(target: Node) {
+    if (lock.current) return
+    choose(target.id)
+    void guarded(async () => {
+      const text = knowledgePrompt(target)
       const latest = await api.read(project)
       if (latest.graph.rev !== graph.rev) throw Error('画布已更改，请先刷新再发起会话')
-      if (JSON.stringify(latest.changes[n.id]) !== JSON.stringify(changes[n.id])) {
+      if (JSON.stringify(latest.changes[target.id]) !== JSON.stringify(changes[target.id])) {
         update(latest)
         throw Error('文件状态已变化，请检查后再发送')
       }
       const bytes = new Uint8Array(
-        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(prompt)),
+        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)),
       )
       const digest = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-      const session = await api.launch(project, prompt)
+      const session = await api.launch(project, text)
       try {
-        await change({ type: 'run', id: n.id, session, digest })
+        await change({ type: 'run', id: target.id, session, digest })
       } catch (e) {
-        show(undefined)
+        api.open(session)
         throw Error(
           `任务已在 DSH 发送，请从侧栏查看。保存关联失败，${e instanceof Error ? e.message : ''}`,
         )
       }
-      show(undefined)
       api.open(session)
     })
   }
@@ -522,9 +558,11 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
       ) : (
         <div className="gv-body">
           <Canvas
+            key={project}
             state={state}
             visible={visible}
             marked={marked}
+            mark={mark}
             toggle={chooseMultiple}
             folded={folded}
             reset={resetView}
@@ -533,12 +571,25 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
             recenter={recenter}
             onSelect={choose}
             edit={openEdit}
-            move={(positions) => void runChange({ type: 'move', positions })}
+            move={move}
+            chat={startChat}
+            busy={busy}
+            locked={busy && !moves.current}
             add={() => create()}
             importFile={() => input.current?.click()}
           />
-          {n && (
-            <aside className="gv-info">
+          {n && collapsed && (
+            <button
+              className="gv-reopen"
+              title="展开详情栏"
+              aria-label="展开详情栏"
+              onClick={toggleInspector}
+            >
+              <PanelRightOpen />
+            </button>
+          )}
+          {n && !collapsed && (
+            <Inspector collapse={toggleInspector}>
               <div className="gv-between">
                 <Badge node={n} />
                 <small>
@@ -594,7 +645,40 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
                 </details>
               )}
               {changes[n.id] && <p className="gv-warning">需复核 · {changes[n.id].join('、')}</p>}
-              <div className="gv-copy">{n.text || '发送时填写本次要求'}</div>
+              {n.description && (
+                <details>
+                  <summary>详细描述</summary>
+                  <div className="gv-copy">{n.description}</div>
+                </details>
+              )}
+              <div className="gv-copy">{n.text || '待开始'}</div>
+              <div className="gv-row gv-budget">
+                <span title="按正文和继承内容粗估，不含系统消息和工具开销">
+                  约 {tokens.toLocaleString()} tokens
+                </span>
+                <label className="gv-row">
+                  预算
+                  <select
+                    value={budget}
+                    onChange={(e) => {
+                      setBudget(Number(e.target.value))
+                      localStorage.setItem('grove.budget', e.target.value)
+                    }}
+                  >
+                    {[2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144].map((size) => (
+                      <option key={size} value={size}>
+                        {size / 1024}K
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              {tokens > budget && (
+                <p className="gv-warning">预计超出预算。可改用摘要、暂停引用或拆分长节点。</p>
+              )}
+              {versions && (
+                <p className="gv-warning">上下文包含同一节点的多个版本，请核对是否冲突。</p>
+              )}
               <div className="gv-row gv-actions">
                 <button onClick={() => openEdit(n)}>
                   <Pencil />
@@ -703,12 +787,12 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
                     存快照
                   </button>
                 </div>
-                <button className="gv-wide primary" onClick={openRun}>
-                  <Play />
-                  预览并开始对话
+                <button className="gv-wide primary" disabled={busy} onClick={() => startChat(n)}>
+                  <MessageSquarePlus />
+                  开启对话
                 </button>
               </div>
-            </aside>
+            </Inspector>
           )}
         </div>
       )}
@@ -726,56 +810,6 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
           busy={busy}
           notice={notice}
         />
-      )}
-      {panel === 'run' && n && (
-        <Modal title="新建 DSH 会话" close={close}>
-          <div className="gv-scroll">
-            <label>
-              本次要求
-              <textarea
-                rows={3}
-                data-first
-                placeholder="继续提问，或直接发送工作节点的任务"
-                value={request}
-                onChange={(e) => ask(e.target.value)}
-              />
-            </label>
-            {changes[n.id] && (
-              <p className="gv-warning">
-                以下文件已变化，确认当前知识仍适用再发送。{changes[n.id].join('、')}
-              </p>
-            )}
-            {new Set(parts.map((p) => p.id)).size < parts.length && (
-              <p className="gv-warning">不同来源包含同一节点的多个版本，请核对是否有冲突。</p>
-            )}
-            <div className="gv-between">
-              <b>
-                <FileText />
-                发送内容
-              </b>
-              <small>
-                {parts.length} 个片段 · {prompt.length.toLocaleString()} 字符
-              </small>
-            </div>
-            <pre>{prompt}</pre>
-          </div>
-          <footer>
-            <button onClick={close}>取消</button>
-            <button
-              className="primary"
-              disabled={busy || (!request.trim() && !n.text.trim())}
-              onClick={() => void launch()}
-            >
-              <Send />
-              发送并打开
-            </button>
-          </footer>
-          {notice && (
-            <div className="gv-error" role="alert">
-              {notice}
-            </div>
-          )}
-        </Modal>
       )}
       {panel === 'reuse' && n && (
         <Modal title="套用已有 Skill" close={close}>
@@ -1004,6 +1038,7 @@ function Grove({ api, origin }: { api: Bridge; origin?: string }) {
                       repair: '修复',
                       undo: '恢复',
                       import: '导入',
+                      patch: '局部修改',
                       run: '关联会话',
                     } as Record<string, string>
                   )[item.action] ?? item.action}

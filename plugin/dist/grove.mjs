@@ -168,11 +168,12 @@ function nodeShape(n) {
     return false;
   if (n.kind === "snapshot" ? !Array.isArray(n.frozen) || !n.frozen.every((f) => isPart(f) && f.id !== n.id) : n.frozen !== void 0 || n.previous !== void 0)
     return false;
-  if (n.group !== void 0 && !str(n.group, 80) || n.tags !== void 0 && (!Array.isArray(n.tags) || n.tags.length > 32 || !n.tags.every((t) => str(t, 64) && t.trim())))
+  if (n.updated !== void 0 && !integer(n.updated) || n.description !== void 0 && !str(n.description, 8192) || n.group !== void 0 && !str(n.group, 80) || n.tags !== void 0 && (!Array.isArray(n.tags) || n.tags.length > 32 || !n.tags.every((t) => str(t, 64) && t.trim())))
     return false;
   if (n.sources !== void 0 && (!Array.isArray(n.sources) || n.sources.length > 100 || !n.sources.every(isSource)))
     return false;
-  if (n.skillHeader !== void 0 && (n.kind !== "skill" || !str(n.skillHeader, 16384))) return false;
+  if (n.skillHeader !== void 0 && (n.kind !== "skill" || !str(n.skillHeader, 16384)))
+    return false;
   return true;
 }
 function validateGraph(input) {
@@ -197,7 +198,8 @@ function validateGraph(input) {
         continue;
       }
       const n = { ...value, parents: [] };
-      if (!Array.isArray(value.parents)) issue("invalid_parents", `${n.id} \u7684 parents \u4E0D\u662F\u6570\u7EC4`, n.id);
+      if (!Array.isArray(value.parents))
+        issue("invalid_parents", `${n.id} \u7684 parents \u4E0D\u662F\u6570\u7EC4`, n.id);
       else
         for (const e of value.parents) {
           if (!record(e) || !isId(e.from) || typeof e.mode !== "string" || !["full", "summary", "off"].includes(e.mode) || n.parents.length >= 64 || n.parents.some((p) => p.from === e.from)) {
@@ -304,12 +306,205 @@ function suggestMetadata(graph, ids) {
   });
 }
 
+// src/query.ts
+var compact = ["id", "title", "kind", "version", "parents", "summary", "group", "tags", "updated"];
+var fields = /* @__PURE__ */ new Set([
+  ...compact,
+  "description",
+  "created",
+  "text",
+  "x",
+  "y",
+  "files",
+  "runs",
+  "sources",
+  "previous",
+  "skillHeader",
+  "frozen"
+]);
+function bounded(key, value, min, max) {
+  if (!Number.isSafeInteger(value) || value < min || value > max)
+    throw Error(`${key} \u9700\u8981 ${min}\u2013${max} \u7684\u6574\u6570`);
+  return value;
+}
+function queryGraph(graph, q) {
+  const offset = bounded("offset", q.offset ?? 0, 0, Number.MAX_SAFE_INTEGER);
+  const limit = bounded("limit", q.limit ?? limitNodes, 1, limitNodes);
+  const since = bounded("updatedSince", q.updatedSince ?? 0, 0, Number.MAX_SAFE_INTEGER);
+  const summarySize = bounded(
+    "maxSummaryChars",
+    q.maxSummaryChars ?? (q.summaryOnly ? 240 : 8192),
+    0,
+    8192
+  );
+  if (q.maxTextChars !== void 0) bounded("maxTextChars", q.maxTextChars, 0, 131072);
+  if (q.kind !== void 0 && !Object.hasOwn(labels, q.kind)) throw Error("kind \u65E0\u6548");
+  if (q.fields !== void 0 && (!Array.isArray(q.fields) || !q.fields.length || q.fields.some((k) => !fields.has(k))))
+    throw Error("fields \u542B\u6709\u672A\u77E5\u5B57\u6BB5\u6216\u4E3A\u7A7A");
+  const selected = selectedNodes(graph, q.nodeIds).filter(
+    (n) => (q.tag === void 0 || n.tags?.includes(q.tag)) && (q.group === void 0 || (n.group ?? "") === q.group) && (q.kind === void 0 || n.kind === q.kind) && (n.updated ?? n.created) >= since
+  );
+  const keys = new Set(q.fields ?? (q.summaryOnly ? compact : fields));
+  if (q.includeText) keys.add("text");
+  if (q.includeText === false) keys.delete("text");
+  if (q.includeText === false || q.maxTextChars !== void 0 || q.summaryOnly)
+    keys.delete("frozen");
+  const nodes = selected.slice(offset, offset + limit).map((n) => {
+    const out = {};
+    for (const key of keys) {
+      const value = key === "updated" ? n.updated ?? n.created : n[key];
+      if (value === void 0) continue;
+      const size = key === "text" ? q.maxTextChars : key === "summary" ? summarySize : void 0;
+      if (size !== void 0 && typeof value === "string" && value.length > size) {
+        out[key] = value.slice(0, size).replace(/[\uD800-\uDBFF]$/, "");
+        out[key + "Truncated"] = true;
+      } else out[key] = value;
+    }
+    return out;
+  });
+  const next = offset + nodes.length;
+  return {
+    graph: { rev: graph.rev, nodes },
+    total: graph.nodes.length,
+    matched: selected.length,
+    offset,
+    returned: nodes.length,
+    nextOffset: next < selected.length ? next : null
+  };
+}
+
+// src/patch.ts
+var setters = {
+  setTitle: "title",
+  setSummary: "summary",
+  setDescription: "description",
+  setTags: "tags",
+  setGroup: "group",
+  setParents: "parents"
+};
+var allowed = /* @__PURE__ */ new Set(["nodeId", "appendText", "replaceText", ...Object.keys(setters)]);
+function patchDocument(graph, patches) {
+  if (!Array.isArray(patches) || !patches.length || patches.length > limitNodes)
+    throw Error("patches \u9700\u8981 1\u2013500 \u6761\u4FEE\u6539");
+  const changes = /* @__PURE__ */ new Map();
+  for (const patch of patches) {
+    if (!record(patch) || !isId(patch.nodeId)) throw Error("\u6BCF\u6761\u4FEE\u6539\u90FD\u9700\u8981 nodeId");
+    const id = patch.nodeId;
+    if (!Object.keys(patch).some((k) => k !== "nodeId") || Object.keys(patch).some((k) => !allowed.has(k)))
+      throw Error(`${id} \u4FEE\u6539\u4E3A\u7A7A\u6216\u542B\u6709\u672A\u77E5\u64CD\u4F5C`);
+    const original = getNode(graph, id);
+    const row = changes.get(id) ?? { id };
+    for (const [op, field2] of Object.entries(setters))
+      if (Object.hasOwn(patch, op)) row[field2] = patch[op];
+    let text = typeof row.text === "string" ? row.text : original.text;
+    if (patch.replaceText !== void 0) {
+      const edit = patch.replaceText;
+      if (!record(edit) || typeof edit.from !== "string" || !edit.from || typeof edit.to !== "string")
+        throw Error("replaceText \u9700\u8981\u975E\u7A7A from \u548C\u5B57\u7B26\u4E32 to");
+      const at = text.indexOf(edit.from);
+      if (at < 0 || text.indexOf(edit.from, at + 1) >= 0)
+        throw Error(`${id} \u66FF\u6362\u539F\u6587\u9700\u6070\u597D\u5339\u914D\u4E00\u5904\uFF0C\u8BF7\u8865\u5145\u4E0A\u4E0B\u6587`);
+      text = text.slice(0, at) + edit.to + text.slice(at + edit.from.length);
+      row.text = text;
+    }
+    if (patch.appendText !== void 0) {
+      if (typeof patch.appendText !== "string") throw Error("appendText \u9700\u8981\u5B57\u7B26\u4E32");
+      row.text = text + patch.appendText;
+    }
+    if (typeof row.text === "string" && row.text.length > 131072)
+      throw Error(`${id} \u6B63\u6587\u8D85\u8FC7 131072 \u5B57\u7B26`);
+    changes.set(id, row);
+  }
+  return JSON.stringify({ nodes: [...changes.values()] });
+}
+
 // src/codec.ts
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+
+// src/review.ts
+var normalized = (s) => s.trim().normalize("NFKC").toLowerCase();
+function reviewContent(n) {
+  const warnings = [];
+  const warn = (code, message) => warnings.push({ code, message });
+  const h1 = n.text.trimStart().match(/^#[ \t]+([^\r\n]+)/)?.[1].replace(/\s+#+\s*$/, "");
+  if (h1 && normalized(h1) !== normalized(n.title))
+    warn("title_h1", `\u6807\u9898\u4E0E\u6B63\u6587\u9996\u884C H1\u300C${h1.slice(0, 100)}\u300D\u4E0D\u4E00\u81F4`);
+  if (n.summary.length > 240) warn("long_summary", "\u6458\u8981\u8D85\u8FC7 240 \u5B57\u7B26\uFF0C\u957F\u8BF4\u660E\u53EF\u653E\u5165\u8BE6\u7EC6\u63CF\u8FF0");
+  if (n.text.length > 8192) warn("long_text", "\u6B63\u6587\u8D85\u8FC7 8192 \u5B57\u7B26\uFF0C\u5EFA\u8BAE\u62C6\u5206\u6216\u6309\u6458\u8981\u5F15\u7528");
+  const tags = n.tags?.map(normalized).filter(Boolean) ?? [];
+  if (new Set(tags).size < tags.length) warn("duplicate_tags", "\u6807\u7B7E\u91CD\u590D\uFF08\u5FFD\u7565\u5927\u5C0F\u5199\u548C\u9996\u5C3E\u7A7A\u683C\uFF09");
+  if (n.summary.trim().length >= 16 && n.text.trim().length >= 32) {
+    const words = normalized(n.summary).match(/[\p{Script=Han}]{2}|[a-z0-9_-]{4,}/gu) ?? [];
+    const body = normalized(n.text);
+    if (words.length >= 3 && !words.some((w) => body.includes(w)))
+      warn("summary_overlap", "\u6458\u8981\u4E0E\u6B63\u6587\u672A\u627E\u5230\u5171\u540C\u5173\u952E\u8BCD\uFF0C\u8BF7\u6838\u5BF9\u662F\u5426\u4ECD\u9002\u7528");
+  }
+  return warnings;
+}
+function lintGraph(graph) {
+  const warnings = [];
+  const titles = /* @__PURE__ */ new Set();
+  const nodes = new Map(graph.nodes.map((n) => [n.id, n]));
+  for (const n of graph.nodes) {
+    const items = reviewContent(n);
+    const title = normalized(n.title);
+    if (titles.has(title))
+      items.push({ code: "duplicate_title", message: "\u5B58\u5728\u540C\u540D\u8282\u70B9\uFF0C\u8BF7\u6838\u5BF9\u5206\u7EC4\u6216 ID" });
+    titles.add(title);
+    if (!n.frozen && n.parents.some((p) => p.mode === "full" && nodes.get(p.from)?.kind === "task"))
+      items.push({
+        code: "task_parent",
+        message: "\u4E0A\u6E38\u4EFB\u52A1\u7684\u6307\u4EE4\u4E0D\u4F1A\u968F\u5168\u6587\u7EE7\u627F\uFF0C\u5982\u9700\u5F15\u7528\u8BF7\u4FDD\u5B58\u6210\u679C\u6216\u4F7F\u7528\u6458\u8981"
+      });
+    for (const item of items)
+      warnings.push({
+        ...item,
+        level: "warning",
+        nodeId: n.id,
+        message: `${n.id}\uFF1A${item.message}`
+      });
+  }
+  return warnings;
+}
+function changedFields(before, after) {
+  const changes = [];
+  for (const field2 of [
+    "title",
+    "text",
+    "summary",
+    "description",
+    "group",
+    "tags",
+    "parents"
+  ]) {
+    const format = (value) => typeof value === "string" ? value : JSON.stringify(value ?? null);
+    const a = format(before[field2]), b = format(after[field2]);
+    if (a === b) continue;
+    let start = 0, end = 0;
+    const max = Math.min(a.length, b.length);
+    while (start < max && a[start] === b[start]) start++;
+    while (end < max - start && a[a.length - end - 1] === b[b.length - end - 1]) end++;
+    const excerpt = (s) => s.slice(start, Math.min(start + 320, s.length - end));
+    changes.push({
+      id: after.id,
+      field: field2,
+      offset: start,
+      line: a.slice(0, start).split("\n").length,
+      before: excerpt(a),
+      after: excerpt(b),
+      truncated: Math.max(a.length, b.length) - start - end > 320
+    });
+  }
+  return changes;
+}
+
+// src/codec.ts
 function graphDiff(before, after, touched) {
   const old = new Map(before.nodes.map((n) => [n.id, n]));
   const ids = [], diff = [];
+  const textDiff = [];
+  let omitted = 0;
   let added = 0, replaced = 0, skipped = 0;
   for (const n of after.nodes) {
     const prev = old.get(n.id);
@@ -318,8 +513,13 @@ function graphDiff(before, after, touched) {
       if (!touched || touched.has(n.id)) skipped++;
       continue;
     }
-    if (prev) replaced++;
-    else added++;
+    if (prev) {
+      replaced++;
+      for (const entry of changedFields(prev, n)) {
+        if (textDiff.length < 40) textDiff.push(entry);
+        else omitted++;
+      }
+    } else added++;
     ids.push(n.id);
     diff.push(`${prev ? "~" : "+"} ${n.title} [${n.id}]`);
   }
@@ -327,7 +527,7 @@ function graphDiff(before, after, touched) {
     ids.push(id);
     diff.push(`\u2212 ${n.title} [${id}]`);
   }
-  return { added, replaced, skipped, removed: old.size, ids, diff };
+  return { added, replaced, skipped, removed: old.size, ids, diff, textDiff, omitted };
 }
 function exportGraph(graph, format = "json") {
   const json = JSON.stringify(graph, null, 2) + "\n";
@@ -365,6 +565,7 @@ function exportGraph(graph, format = "json") {
         meta.filter(Boolean).join(" \xB7 "),
         parents.length && `\u4E0A\u6E38\uFF1A${parents.join("\u3001")}`,
         n.summary && n.summary !== n.text && `> ${n.summary.replace(/\n/g, "\n> ")}`,
+        n.description && `\u8BE6\u7EC6\u63CF\u8FF0\uFF1A${n.description}`,
         n.text
       ].filter(Boolean).join("\n\n")
     );
@@ -471,6 +672,10 @@ function importGraph(text, existing = newGraph(), options = {}) {
       ...n,
       id
     };
+    if (old) {
+      if (old.updated === void 0) delete item.updated;
+      else item.updated = old.updated;
+    }
     if (!old && n.x === void 0 && n.y === void 0) place.add(id);
     if (Array.isArray(item.parents))
       item.parents = item.parents.map(
@@ -533,6 +738,8 @@ function importGraph(text, existing = newGraph(), options = {}) {
           error("locked_snapshot", `\u5FEB\u7167 ${n.id} \u5DF2\u9501\u5B9A\uFF0C\u8BF7\u53E6\u5B58\u4E3A\u65B0 ID`);
         if (!unchanged) n.version = Math.max(old.version + 1, n.version);
         else n.version = old.version;
+        if (!unchanged || n.group !== old.group || !isDeepStrictEqual(n.tags, old.tags))
+          n.updated = Date.now();
       }
     }
     const index = new Map(graph.nodes.map((n) => [n.id, n]));
@@ -550,6 +757,7 @@ function importGraph(text, existing = newGraph(), options = {}) {
     graph,
     issues,
     valid: !issues.length,
+    warnings: issues.length ? [] : lintGraph(graph).filter((w) => seen.has(w.nodeId)),
     bytes: cap.bytes,
     ...graphDiff(existing, issues.length ? existing : graph, seen)
   };
@@ -624,6 +832,7 @@ async function writeNode(ws, graph, input, old, position, recheck = false) {
   const node = {
     id,
     group: input.group,
+    description: input.description,
     tags: input.tags,
     sources: input.sources,
     title,
@@ -634,6 +843,7 @@ async function writeNode(ws, graph, input, old, position, recheck = false) {
     version: (old?.version ?? 0) + 1,
     parents: parents.map(({ from, mode }) => ({ from, mode })),
     created: old?.created ?? Date.now(),
+    updated: old ? Date.now() : void 0,
     runs: old?.runs ?? [],
     ...point(old ?? position ?? positionFor(graph, parents))
   };
@@ -719,21 +929,20 @@ var Store = class {
       limits: cap.issues
     };
   }
-  project(ws, nodeIds, summaryOnly = false) {
+  project(ws, query) {
     const { graph, issues } = this.readValidated(ws);
-    const selected = selectedNodes(graph, nodeIds);
-    const nodes = summaryOnly ? selected.map(({ id, title, kind, version, parents, summary, group, tags }) => ({
-      id,
-      title,
-      kind,
-      version,
-      parents,
-      summary: summary.slice(0, 240),
-      group,
-      tags,
-      ...summary.length > 240 ? { summaryTruncated: true } : {}
-    })) : selected;
-    return { graph: { rev: graph.rev, nodes }, total: graph.nodes.length, issues };
+    return { ...queryGraph(graph, query), issues };
+  }
+  patch(ws, patches, options) {
+    const base = this.read(ws);
+    if (options.rev !== void 0 && options.rev !== base.rev) throw Error(conflict);
+    const document = patchDocument(base, patches);
+    return this.import(
+      ws,
+      document,
+      { rev: options.rev, dryRun: options.dryRun !== false },
+      "patch"
+    );
   }
   migrate(ws, options) {
     const { graph, issues } = this.readValidated(ws);
@@ -743,7 +952,9 @@ var Store = class {
     const byId = new Map(suggestions.map((p) => [p.id, p]));
     const next = {
       ...graph,
-      nodes: graph.nodes.map((n) => byId.has(n.id) ? { ...n, ...byId.get(n.id) } : n)
+      nodes: graph.nodes.map(
+        (n) => byId.has(n.id) ? { ...n, ...byId.get(n.id), updated: Date.now() } : n
+      )
     };
     const cap = checkCapacity({ ...next, rev: graph.rev + 1 });
     if (cap.issues.length) throw Error(cap.issues[0].message);
@@ -799,7 +1010,7 @@ var Store = class {
     if (issues.length) throw Error("\u8BF7\u5148\u4FEE\u590D\u56FE\uFF0C\u6216\u9009\u62E9\u4E0B\u8F7D\u539F\u59CB\u6570\u636E");
     return { rev: graph.rev, format, document: exportGraph(graph, format) };
   }
-  import(ws, document, options = {}) {
+  import(ws, document, options = {}, action = "import") {
     const { graph: base, issues } = this.readValidated(ws);
     if (options.rev !== void 0 && options.rev !== base.rev) throw Error(conflict);
     const { graph, ...report } = importGraph(document, base, options);
@@ -834,7 +1045,7 @@ var Store = class {
     };
     if (!options.dryRun && options.rev === void 0) throw Error("\u6B63\u5F0F\u5BFC\u5165\u9700\u8981\u63D0\u4F9B\u9884\u89C8\u65F6\u7684 rev");
     if (!report.valid || options.dryRun || !report.diff.length && !issues.length) return result;
-    const saved = this.commit(ws, base.rev, graph, "import");
+    const saved = this.commit(ws, base.rev, graph, action);
     return { ...result, written: true, backup: saved.backup, rev: saved.graph.rev };
   }
   async change(ws, rev, a) {
@@ -864,6 +1075,7 @@ var Store = class {
           const n = getNode(graph, id);
           if (a.group !== void 0) n.group = field(a.group, 80);
           if (a.tags !== void 0) n.tags = [...new Set(a.tags.map((t) => field(t, 64)))];
+          n.updated = Date.now();
         }
         break;
       }
@@ -932,10 +1144,12 @@ var Store = class {
 };
 
 // src/cli.ts
-var help = `grove validate|export|import|history|restore|migrate [--project PATH] [--db FILE]
+var help = `grove validate|export|import|patch|read|history|restore|migrate [--project PATH] [--db FILE]
   validate [--input FILE|-]   Check a document or the stored graph
+  read [--input FILE|-]       Query with a JSON object (filters, fields, offset, limit)
   export [--format json|markdown] [--output FILE] [--raw] [--backup ID]
   import --input FILE|- [--dry-run] [--rev N] [--layout] [--replace]
+  patch --input FILE|- [--dry-run | --rev N]  Preview a patch object or array; --rev commits
   history                     List the last 30 pre-write backups
   restore --backup ID [--dry-run | --rev N]  Preview or restore a backup
   migrate [--dry-run | --rev N]  Suggest or fill missing groups and tags
@@ -963,7 +1177,9 @@ function main() {
     console.log(help);
     return;
   }
-  if (positionals.length !== 1 || !["import", "export", "validate", "history", "restore", "migrate"].includes(cmd))
+  if (positionals.length !== 1 || !["import", "export", "validate", "history", "restore", "migrate", "patch", "read"].includes(
+    cmd
+  ))
     throw Error(help);
   if (v.format && !["json", "markdown", "md"].includes(v.format))
     throw Error("format: json / markdown");
@@ -988,14 +1204,15 @@ function main() {
     if (!report.valid) process.exitCode = 1;
     return;
   }
-  const dry = !!v["dry-run"] || cmd === "validate";
-  if (cmd === "import" && input === void 0) throw Error("\u8BF7\u7528 --input \u63D0\u4F9B\u5BFC\u5165\u6587\u6863");
-  if (v["dry-run"] && !["import", "validate", "restore", "migrate"].includes(cmd))
+  const dry = !!v["dry-run"] || cmd === "validate" || cmd === "patch" && rev === void 0;
+  if (["import", "patch"].includes(cmd) && input === void 0)
+    throw Error("\u8BF7\u7528 --input \u63D0\u4F9B\u8F93\u5165\u6587\u6863");
+  if (v["dry-run"] && !["import", "patch", "validate", "restore", "migrate"].includes(cmd))
     throw Error("\u5F53\u524D\u64CD\u4F5C\u4E0D\u652F\u6301 --dry-run");
   const empty = !existsSync(db);
   if (empty && cmd !== "import" && !(cmd === "validate" && input !== void 0))
     throw Error("\u6CA1\u6709\u627E\u5230\u56FE\u6570\u636E\u5E93\uFF0C\u8BF7\u68C0\u67E5 --db");
-  const writable = ["restore", "import", "migrate"].includes(cmd) && !dry;
+  const writable = ["restore", "import", "patch", "migrate"].includes(cmd) && !dry;
   if (empty && writable) {
     const preview = importGraph(input, newGraph());
     if (!preview.valid) {
@@ -1009,6 +1226,23 @@ function main() {
   const store = new Store(empty && !writable ? ":memory:" : db, !empty && !writable);
   return (async () => {
     try {
+      if (cmd === "read") {
+        const query = JSON.parse(input ?? "{}");
+        if (!query || Array.isArray(query) || typeof query !== "object")
+          throw Error("\u67E5\u8BE2\u9700\u8981 JSON \u5BF9\u8C61");
+        print(store.project(ws, query));
+        return;
+      }
+      if (cmd === "patch") {
+        const patch = JSON.parse(input);
+        const result2 = store.patch(ws, Array.isArray(patch) ? patch : patch?.patches ?? [patch], {
+          rev,
+          dryRun: dry
+        });
+        print(result2);
+        if (!result2.valid) process.exitCode = 1;
+        return;
+      }
       const base = store.readValidated(ws);
       if (cmd === "history") {
         print({ rev: base.graph.rev, history: store.history(ws) });
@@ -1034,6 +1268,7 @@ function main() {
           valid: !issues.length,
           rev: base.graph.rev,
           nodes: base.graph.nodes.length,
+          warnings: lintGraph(base.graph),
           issues
         });
         if (issues.length) process.exitCode = 1;

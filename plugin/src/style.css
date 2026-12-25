@@ -26,6 +26,7 @@
   color: var(--ink);
   background: var(--paper);
   container-type: inline-size;
+  container-name: grove;
 }
 .gv * {
   box-sizing: border-box;
@@ -146,7 +147,7 @@
 .gv-brand {
   font-weight: 700;
   font-size: 19px;
-  letter-spacing: -0.6px;
+  letter-spacing: 0;
   gap: 9px;
   padding-right: 18px;
   border-right: 1px solid var(--line);
@@ -184,6 +185,7 @@
   flex: 1;
 }
 .gv-body {
+  position: relative;
   display: flex;
   flex: 1;
   overflow: hidden;
@@ -194,14 +196,33 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  cursor: grab;
+  cursor: crosshair;
+  container-type: inline-size;
   background-color: var(--bg);
-  background-image: radial-gradient(var(--dot) 1.05px, transparent 1.1px);
   touch-action: none;
   user-select: none;
 }
-.gv-canvas:active {
+.gv-grid {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.gv-pan,
+.gv-pan .gv-node .gv-card {
+  cursor: grab;
+}
+.gv-pan:active,
+.gv-pan .gv-node .gv-card:active,
+.gv .gv-node.moving .gv-card {
   cursor: grabbing;
+}
+.gv-marquee {
+  position: absolute;
+  pointer-events: none;
+  border: 1px solid var(--leaf);
+  background: color-mix(in srgb, var(--leaf) 12%, transparent);
 }
 .gv-layer {
   position: absolute;
@@ -248,7 +269,16 @@
   height: 34px;
   width: 34px;
 }
+.gv-node {
+  position: absolute;
+}
+.gv-node.moving {
+  z-index: 1;
+}
 .gv .gv-card {
+  inset: 0;
+  width: 100%;
+  height: 100%;
   max-width: none;
   background: var(--paper);
   text-align: left;
@@ -256,14 +286,31 @@
   align-items: stretch;
   justify-content: space-between;
   position: absolute;
-  border-radius: 14px;
+  border-radius: 8px;
   border: 1px solid var(--line);
   box-shadow:
     0 2px 4px #20382f0a,
     0 6px 18px #20382f06;
   padding: 14px 16px;
-  cursor: grab;
+  cursor: move;
   gap: 6px;
+}
+.gv-card > .gv-between {
+  padding-right: 31px;
+}
+.gv .gv-card-chat {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  padding: 5px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--leaf);
+  background: var(--hover);
+}
+.gv .gv-card-chat:hover {
+  background: var(--leaf);
+  color: var(--paper);
 }
 .gv-card:before,
 .gv-card:after {
@@ -356,16 +403,33 @@
   color: var(--warn);
 }
 .gv-tools,
+.gv-modes,
 .gv-finder,
 .gv-hits {
   position: absolute;
   background: var(--paper);
   box-shadow: var(--shadow);
   border: 1px solid var(--line);
-  border-radius: 11px;
+  border-radius: 8px;
   cursor: default;
   padding: 4px;
   gap: 2px;
+}
+.gv-modes {
+  display: flex;
+  left: 16px;
+  top: 16px;
+}
+.gv .gv-modes button {
+  height: 30px;
+  width: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+}
+.gv .gv-modes [aria-pressed='true'] {
+  background: var(--leaf);
+  color: var(--paper);
 }
 .gv-tools {
   left: 20px;
@@ -391,9 +455,10 @@
   background: var(--hover);
 }
 .gv-finder {
-  left: 20px;
-  top: 20px;
-  width: 204px;
+  left: 100px;
+  top: 16px;
+  width: min(204px, calc(100% - 164px));
+  height: 40px;
   padding: 3px 10px;
   color: var(--dim);
 }
@@ -405,7 +470,7 @@
 .gv-hits {
   left: 0;
   top: 45px;
-  width: 240px;
+  width: min(240px, calc(100cqi - 112px));
   max-height: 270px;
   overflow: auto;
 }
@@ -421,15 +486,55 @@
   bottom: 32px;
   pointer-events: none;
 }
-.gv-info {
+.gv-inspector {
+  position: relative;
+  max-width: calc(100% - 310px);
   flex: none;
+  min-height: 0;
+  background: var(--paper);
+  border-left: 1px solid var(--line);
+  container-type: inline-size;
+}
+.gv .gv-collapse,
+.gv .gv-reopen {
+  position: absolute;
+  padding: 7px;
+  z-index: 2;
+  color: var(--leaf);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+}
+.gv .gv-collapse {
+  top: 14px;
+  left: -42px;
+}
+.gv .gv-reopen {
+  top: 19px;
+  right: 14px;
+}
+.gv-divider {
+  position: absolute;
+  inset: 0 auto 0 -5px;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  z-index: 2;
+}
+.gv-divider:is(:hover, :focus-visible, :active)::before {
+  content: '';
+  position: absolute;
+  inset: 0 4px;
+  background: var(--leaf);
+}
+.gv-info {
+  height: 100%;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  width: 312px;
   padding: 22px 20px 0;
   overflow: auto;
-  border-left: 1px solid var(--line);
+  overflow-wrap: anywhere;
   background: var(--paper);
 }
 .gv-info > * {
@@ -442,6 +547,20 @@
   overflow-wrap: anywhere;
   font-size: 13px;
   line-height: 1.8;
+}
+.gv-budget {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  font-size: 13px;
+}
+.gv .gv-budget select {
+  margin: 0;
+  padding: 4px 8px;
+  width: auto;
+}
+.gv summary {
+  cursor: pointer;
+  color: var(--leaf);
 }
 .gv-wide {
   width: 100%;
@@ -495,6 +614,11 @@
 }
 .gv-bottom .primary {
   padding: 11px;
+}
+@container (max-width:320px) {
+  .gv .gv-actions button {
+    padding-inline: 5px;
+  }
 }
 .gv-modal::backdrop {
   background: #10261e54;
@@ -634,7 +758,6 @@
 }
 @container (max-width:810px) {
   .gv-info {
-    width: 263px;
     padding: 16px 12px 0;
   }
   .gv-counter,
@@ -655,20 +778,28 @@
     margin-left: 0;
     max-width: 23%;
   }
-  .gv-tools,
-  .gv-finder {
+  .gv-tools {
     left: 10px;
   }
 }
-@container (max-width:610px) {
+@container grove (max-width:610px) {
   .gv-body {
     flex-direction: column;
   }
-  .gv-info {
-    width: 100%;
+  .gv .gv-inspector {
+    width: 100% !important;
+    max-width: 100%;
     height: 46%;
     border-left: 0;
     border-top: 1px solid var(--line);
+  }
+  .gv-divider {
+    display: none;
+  }
+  .gv .gv-collapse {
+    left: auto;
+    top: -44px;
+    right: 10px;
   }
   .gv-bottom {
     position: static;
@@ -685,17 +816,29 @@
   .gv-project {
     max-width: 35%;
   }
-  .gv-tools {
-    bottom: 6px;
-  }
-  .gv-finder {
-    top: 6px;
-  }
   .gv-empty h2 {
     font-size: 18px;
   }
   .gv-empty {
     gap: 9px;
+  }
+}
+@container (max-width:480px) {
+  .gv-tools {
+    bottom: 8px;
+    left: 8px;
+  }
+  .gv .gv-tools button {
+    padding-inline: 5px;
+  }
+  .gv-modes {
+    left: 8px;
+    top: 8px;
+  }
+  .gv-finder {
+    left: 90px;
+    top: 8px;
+    width: min(200px, calc(100% - 143px));
   }
 }
 @media (prefers-color-scheme: dark) {

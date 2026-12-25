@@ -24,7 +24,9 @@ import {
 } from './graph.ts'
 
 import { validateGraph } from './validation.ts'
-import { suggestMetadata, selectedNodes } from './metadata.ts'
+import { suggestMetadata } from './metadata.ts'
+import { queryGraph, type Query } from './query.ts'
+import { patchDocument } from './patch.ts'
 import { importGraph, exportGraph, checkCapacity, graphDiff, type ImportOptions } from './codec.ts'
 const runFile = promisify(execFile)
 async function fingerprint(root: string, path: string) {
@@ -111,6 +113,7 @@ async function writeNode(
   const node: Node = {
     id,
     group: input.group,
+    description: input.description,
     tags: input.tags,
     sources: input.sources,
     title,
@@ -121,6 +124,7 @@ async function writeNode(
     version: (old?.version ?? 0) + 1,
     parents: parents.map(({ from, mode }) => ({ from, mode })),
     created: old?.created ?? Date.now(),
+    updated: old ? Date.now() : undefined,
     runs: old?.runs ?? [],
     ...point(old ?? position ?? positionFor(graph, parents)),
   }
@@ -214,23 +218,20 @@ export class Store {
       limits: cap.issues,
     }
   }
-  project(ws: Workspace, nodeIds?: string[], summaryOnly = false) {
+  project(ws: Workspace, query: Query) {
     const { graph, issues } = this.readValidated(ws)
-    const selected = selectedNodes(graph, nodeIds)
-    const nodes = summaryOnly
-      ? selected.map(({ id, title, kind, version, parents, summary, group, tags }) => ({
-          id,
-          title,
-          kind,
-          version,
-          parents,
-          summary: summary.slice(0, 240),
-          group,
-          tags,
-          ...(summary.length > 240 ? { summaryTruncated: true } : {}),
-        }))
-      : selected
-    return { graph: { rev: graph.rev, nodes }, total: graph.nodes.length, issues }
+    return { ...queryGraph(graph, query), issues }
+  }
+  patch(ws: Workspace, patches: unknown, options: Pick<BatchOptions, 'rev' | 'dryRun'>) {
+    const base = this.read(ws)
+    if (options.rev !== undefined && options.rev !== base.rev) throw Error(conflict)
+    const document = patchDocument(base, patches)
+    return this.import(
+      ws,
+      document,
+      { rev: options.rev, dryRun: options.dryRun !== false },
+      'patch',
+    )
   }
   migrate(ws: Workspace, options: BatchOptions & { nodeIds?: string[] }) {
     const { graph, issues } = this.readValidated(ws)
@@ -240,7 +241,9 @@ export class Store {
     const byId = new Map(suggestions.map((p) => [p.id, p]))
     const next = {
       ...graph,
-      nodes: graph.nodes.map((n) => (byId.has(n.id) ? { ...n, ...byId.get(n.id) } : n)),
+      nodes: graph.nodes.map((n) =>
+        byId.has(n.id) ? { ...n, ...byId.get(n.id), updated: Date.now() } : n,
+      ),
     }
     const cap = checkCapacity({ ...next, rev: graph.rev + 1 })
     if (cap.issues.length) throw Error(cap.issues[0].message)
@@ -301,7 +304,12 @@ export class Store {
     if (issues.length) throw Error('请先修复图，或选择下载原始数据')
     return { rev: graph.rev, format, document: exportGraph(graph, format) }
   }
-  import(ws: Workspace, document: string, options: BatchOptions = {}) {
+  import(
+    ws: Workspace,
+    document: string,
+    options: BatchOptions = {},
+    action: 'import' | 'patch' = 'import',
+  ) {
     const { graph: base, issues } = this.readValidated(ws)
     if (options.rev !== undefined && options.rev !== base.rev) throw Error(conflict)
     const { graph, ...report } = importGraph(document, base, options)
@@ -341,7 +349,7 @@ export class Store {
     }
     if (!options.dryRun && options.rev === undefined) throw Error('正式导入需要提供预览时的 rev')
     if (!report.valid || options.dryRun || (!report.diff.length && !issues.length)) return result
-    const saved = this.commit(ws, base.rev, graph, 'import')
+    const saved = this.commit(ws, base.rev, graph, action)
     return { ...result, written: true, backup: saved.backup, rev: saved.graph.rev }
   }
   async change(ws: Workspace, rev: number, a: Action) {
@@ -375,6 +383,7 @@ export class Store {
           const n = getNode(graph, id)
           if (a.group !== undefined) n.group = field(a.group, 80)
           if (a.tags !== undefined) n.tags = [...new Set(a.tags.map((t) => field(t, 64)))]
+          n.updated = Date.now()
         }
         break
       }
@@ -411,7 +420,7 @@ export class Store {
     ws: Workspace,
     rev: number,
     input: Graph,
-    action: Action['type'] | 'import' | 'migrate',
+    action: Action['type'] | 'import' | 'migrate' | 'patch',
   ) {
     if (!Number.isSafeInteger(rev) || rev < 0 || rev >= Number.MAX_SAFE_INTEGER)
       throw Error('数据库版本号异常')

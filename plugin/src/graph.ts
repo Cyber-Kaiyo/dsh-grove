@@ -30,12 +30,13 @@ export type Source = {
   draft?: string
   parent?: string
 }
-export type Meta = { group?: string; tags?: string[]; sources?: Source[] }
+export type Meta = { group?: string; tags?: string[]; sources?: Source[]; description?: string }
 export type Node = Part &
   Meta &
   Point & {
     parents: Edge[]
     created: number
+    updated?: number
     frozen?: Part[]
     runs: Run[]
     skillHeader?: string
@@ -99,6 +100,7 @@ export function inputs(node: Node): Input {
     summary,
     parents,
     group: node.group,
+    description: node.description,
     tags: node.tags,
     sources: node.sources,
     paths: files.map((f) => f.path),
@@ -174,6 +176,13 @@ export function render(parts: Part[], request = '') {
   ]
     .filter(Boolean)
     .join('\n\n')
+}
+export function knowledge(graph: Graph, id: string) {
+  const parts = collect(graph, id).filter((p) => p.text.trim())
+  const text = parts
+    .map((p) => `## ${labels[p.kind]} · ${p.title} (v${p.version})\n${p.text}`)
+    .join('\n\n')
+  return { text, versions: new Set(parts.map((p) => p.id)).size < parts.length }
 }
 export function layout(graph: Graph) {
   const columns = new Map<string, number>(),

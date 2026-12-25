@@ -15,7 +15,7 @@ model_name = "your-model-id"
 ```
 
 ```sh
-./dev.sh setup      # 首次安装工具和依赖，并链接源码
+./dev.sh setup      # 默认 DSH 0.4.0-alpha.1；可指定 DSH_VERSION=0.3.0-rc.3
 ./dev.sh open       # 启动或打开已有实例
 ./dev.sh status
 ./dev.sh build      # 修改源码后构建
@@ -27,6 +27,8 @@ model_name = "your-model-id"
 数据保存在 DSH profile 下的 `grove/graph.sqlite`，每个工作区绝对路径对应一张图。容器内默认路径为 `/root/.dsh/profiles/web/grove/`。迁移到 Linux 时，先停掉目标 DSH，将目标旧 `grove/` 目录整体另存，创建空的同名目录，把备份文件复制为 `graph.sqlite`，再启动 DSH。相同项目的绝对路径要一致。图备份包含明确保存的知识、引用、节点布局和会话 ID。要恢复原生会话，还需要独立保留 DSH 原来的配置及会话数据。跨路径复用可通过导出包含上游的 Skill 完成。
 
 ## 验证与开发
+
+`podman exec -e GROVE_CANVAS=1 dsh-grove node tests/release.mjs --linked` 用本地模拟模型检查多选拖动、延迟回包、缩放像素、详情栏和首轮工具调用。macOS 也可将桌面应用的 `Contents/Resources/runtime/cli/bin` 加入 PATH，在 `plugin/` 运行 `GROVE_CANVAS=1 node tests/release.mjs --linked`，使用本机 Chrome。`GROVE_BATCH=1` 运行批量导入和撤销流程。测试使用独立临时 DSH_HOME。
 
 - `./dev.sh test` 运行无网络回归测试，覆盖版本锁定、去重、隔离、并发写保护、文件依赖、回复过滤与 Skill 往返。
 - `./dev.sh browser` 在默认演示工作区创建或复用「书店项目规范」并下载 Skill。`./dev.sh live` 通过真实模型运行两条分支和报告，已存在的示例节点会复用。请在专用 `example` 工作区执行，真实模型测试消耗调用额度。

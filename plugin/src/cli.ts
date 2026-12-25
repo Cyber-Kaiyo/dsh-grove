@@ -5,10 +5,13 @@ import { parseArgs } from 'node:util'
 import { Store } from './store.ts'
 import { checkCapacity, importGraph } from './codec.ts'
 import { newGraph } from './graph.ts'
-const help = `grove validate|export|import|history|restore|migrate [--project PATH] [--db FILE]
+import { lintGraph } from './review.ts'
+const help = `grove validate|export|import|patch|read|history|restore|migrate [--project PATH] [--db FILE]
   validate [--input FILE|-]   Check a document or the stored graph
+  read [--input FILE|-]       Query with a JSON object (filters, fields, offset, limit)
   export [--format json|markdown] [--output FILE] [--raw] [--backup ID]
   import --input FILE|- [--dry-run] [--rev N] [--layout] [--replace]
+  patch --input FILE|- [--dry-run | --rev N]  Preview a patch object or array; --rev commits
   history                     List the last 30 pre-write backups
   restore --backup ID [--dry-run | --rev N]  Preview or restore a backup
   migrate [--dry-run | --rev N]  Suggest or fill missing groups and tags
@@ -38,7 +41,9 @@ function main() {
   }
   if (
     positionals.length !== 1 ||
-    !['import', 'export', 'validate', 'history', 'restore', 'migrate'].includes(cmd)
+    !['import', 'export', 'validate', 'history', 'restore', 'migrate', 'patch', 'read'].includes(
+      cmd,
+    )
   )
     throw Error(help)
   if (v.format && !['json', 'markdown', 'md'].includes(v.format))
@@ -66,14 +71,15 @@ function main() {
     if (!report.valid) process.exitCode = 1
     return
   }
-  const dry = !!v['dry-run'] || cmd === 'validate'
-  if (cmd === 'import' && input === undefined) throw Error('请用 --input 提供导入文档')
-  if (v['dry-run'] && !['import', 'validate', 'restore', 'migrate'].includes(cmd))
+  const dry = !!v['dry-run'] || cmd === 'validate' || (cmd === 'patch' && rev === undefined)
+  if (['import', 'patch'].includes(cmd) && input === undefined)
+    throw Error('请用 --input 提供输入文档')
+  if (v['dry-run'] && !['import', 'patch', 'validate', 'restore', 'migrate'].includes(cmd))
     throw Error('当前操作不支持 --dry-run')
   const empty = !existsSync(db)
   if (empty && cmd !== 'import' && !(cmd === 'validate' && input !== undefined))
     throw Error('没有找到图数据库，请检查 --db')
-  const writable = ['restore', 'import', 'migrate'].includes(cmd) && !dry
+  const writable = ['restore', 'import', 'patch', 'migrate'].includes(cmd) && !dry
   if (empty && writable) {
     const preview = importGraph(input!, newGraph())
     if (!preview.valid) {
@@ -87,6 +93,23 @@ function main() {
   const store = new Store(empty && !writable ? ':memory:' : db, !empty && !writable)
   return (async () => {
     try {
+      if (cmd === 'read') {
+        const query = JSON.parse(input ?? '{}')
+        if (!query || Array.isArray(query) || typeof query !== 'object')
+          throw Error('查询需要 JSON 对象')
+        print(store.project(ws, query))
+        return
+      }
+      if (cmd === 'patch') {
+        const patch = JSON.parse(input!)
+        const result = store.patch(ws, Array.isArray(patch) ? patch : (patch?.patches ?? [patch]), {
+          rev,
+          dryRun: dry,
+        })
+        print(result)
+        if (!result.valid) process.exitCode = 1
+        return
+      }
       const base = store.readValidated(ws)
       if (cmd === 'history') {
         print({ rev: base.graph.rev, history: store.history(ws) })
@@ -118,6 +141,7 @@ function main() {
           valid: !issues.length,
           rev: base.graph.rev,
           nodes: base.graph.nodes.length,
+          warnings: lintGraph(base.graph),
           issues,
         })
         if (issues.length) process.exitCode = 1

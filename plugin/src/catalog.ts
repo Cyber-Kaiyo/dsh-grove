@@ -1,4 +1,5 @@
 import type { Workspace } from './graph.ts'
+import { isAbsolute } from 'node:path'
 import { sessionFacts, type EventRow } from './sessions.ts'
 
 type Header = {
@@ -10,10 +11,12 @@ type Header = {
 }
 type Snapshot = { header: Header; revision?: string }
 export type Registered = Workspace & { getSessionHeaders?: () => readonly Header[] }
+type WorkspaceEntity = Omit<Registered, 'path'> & { path?: string; defaultEnvironmentId?: string }
 export interface SessionHost {
   workspaceRegistry: {
-    list(): Registered[]
-    get(id: string): Registered | undefined
+    list(): WorkspaceEntity[]
+    get(id: string): WorkspaceEntity | undefined
+    environments?: { mainDirectory(id: string): string }
     archivedSessionIds?: readonly string[]
   }
   sessions: { get(id: string): { readEvents(): Promise<EventRow[]> } | undefined }
@@ -23,6 +26,21 @@ export interface SessionHost {
       access: 'read',
     ): Promise<{ read(): Promise<{ events: EventRow[] }>; close(): Promise<void> }>
     list?(): Promise<readonly Snapshot[]>
+  }
+}
+// DSH 0.4 moved the canonical path to its environment registry. Keep the original
+// absolute SQLite key, and bind methods to the host entity rather than a spread copy.
+export function workspaceOf(ctx: SessionHost, entity: WorkspaceEntity): Registered {
+  const path = entity.defaultEnvironmentId
+    ? ctx.workspaceRegistry.environments?.mainDirectory(entity.defaultEnvironmentId)
+    : entity.path
+  if (!path || !isAbsolute(path)) throw Error(`无法确定工作区「${entity.title}」的主目录`)
+  return {
+    id: entity.id,
+    path,
+    title: entity.title,
+    sessionIds: [...entity.sessionIds],
+    getSessionHeaders: entity.getSessionHeaders?.bind(entity),
   }
 }
 export type SessionInfo = {

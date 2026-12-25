@@ -1,4 +1,4 @@
-import { web, redact } from './web.mjs'
+import { web, redact, continueChat } from './web.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 const real = process.env.GROVE_LIVE === '1'
@@ -41,18 +41,7 @@ await web(async (p) => {
     const option = select.locator('option', { hasText: title }).first()
     await select.selectOption(await option.getAttribute('value'))
   }
-  const run = async (text = '') => {
-    await button('预览并开始对话').click()
-    if (text) await p.getByPlaceholder(/继续提问/).fill(text)
-    const submitted = await p.locator('.gv-modal pre').innerText()
-    await button('发送并打开').click()
-    try {
-      await root.waitFor({ state: 'hidden', timeout: 14000 })
-    } catch {
-      throw Error('未打开会话 ' + redact(await root.innerText()).slice(-220))
-    }
-    console.log('DSH admitted a prompt of', submitted.length, 'characters')
-  }
+  const run = (text = '现在请执行当前工作节点的任务。') => continueChat(p, text)
   const setup = '书店项目规范',
     base = '已确认的项目知识',
     cart = '购物车模块',
@@ -143,7 +132,9 @@ await web(async (p) => {
   await capture(cart, '购物车结论', /line_total|lineTotal/, '成果')
   await capture(receipt, '收据结论', /receiptLabel/, '成果')
   if (!(await card('review-brief').count())) {
-    await p.locator('.gv input[accept=".md,text/markdown"]').setInputFiles('/projects/example/SKILL.md')
+    await p
+      .locator('.gv input[accept=".md,text/markdown"]')
+      .setInputFiles('/projects/example/SKILL.md')
     await save()
   }
   if (!(await card(report).count())) {
@@ -157,13 +148,18 @@ await web(async (p) => {
     await run()
     await grove()
   }
-  await capture(report, '审阅报告', /cart\.ts[\s\S]*receipt\.ts|receipt\.ts[\s\S]*cart\.ts/i, '成果')
+  await capture(
+    report,
+    '审阅报告',
+    /cart\.ts[\s\S]*receipt\.ts|receipt\.ts[\s\S]*cart\.ts/i,
+    '成果',
+  )
   await card('审阅报告').click()
-  await button('预览并开始对话').click()
-  const result = await root.locator('pre').innerText()
+  await root.getByTitle('导出 Skill').click()
+  const [file] = await Promise.all([p.waitForEvent('download'), button('包含上游').click()])
+  const result = readFileSync(await file.path(), 'utf8')
   assert.equal(result.match(/示例项目代号 Birch/g)?.length, 1)
   assert.doesNotMatch(result, /只用文件工具读取/)
-  await button('取消').click()
   await p.locator('[title="自动排列"]').click()
   await p.waitForTimeout(500)
   console.log('Parallel branches, skill reuse, merged report OK')

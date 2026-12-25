@@ -2,7 +2,7 @@
   <img src="./plugin/icon.png" width="80" alt="Grove">
   <h1>Grove · 知识树</h1>
   <p>把一次项目理解保存为快照，在 DeepSeek Harness 里从任意节点继续工作。</p>
-  <a href="https://github.com/deepseek-ai/deepseek-harness"><img alt="DeepSeek Harness" src="https://img.shields.io/badge/DeepSeek_Harness-0.3.x-4169E1"></a>
+  <a href="https://github.com/deepseek-ai/deepseek-harness"><img alt="DeepSeek Harness" src="https://img.shields.io/badge/DeepSeek_Harness-0.3_%7C_0.4_alpha-4169E1"></a>
   <a href="./LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-17654f"></a>
   <a href="./docs/guide.md"><img alt="使用指南" src="https://img.shields.io/badge/docs-使用指南-17654f"></a>
 </div>
@@ -14,27 +14,27 @@ Grove 是一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harne
 在 DSH 侧栏选择 **插件 → 添加插件 → 安装第三方插件**，将下面这行粘贴到「包名或地址」，点击 **安装**，然后选择 **立即启用**。
 
 ```text
-git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.4.0
+git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.5.0
 ```
 
 也可以在命令行安装到 Web 配置。
 
 ```sh
-dsh plugin --profile web add 'git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.4.0'
+dsh plugin --profile web add 'git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.5.0'
 dsh web
 ```
 
 如果 Web 已经在运行，请重启该实例。打开侧栏的 **Grove · 知识树**，或进入已有会话顶部的 **知识树** 标签。插件包含编译产物，直接使用 DSH 已配置的模型、工具和子代理。
 
-已测试 DSH `0.3.0-rc.3`、Node.js `24.24.0`、pnpm `10.32.1` 和 Linux ARM64。命令行安装需要 Git 和 pnpm。
+已测试 DSH `0.4.0-alpha.1`（macOS ARM64 桌面端自带 CLI / Web）和 `0.3.0-rc.3`（Linux ARM64）。桌面版命令行安装时先完全退出应用，将上面的 `--profile web` 改成 `--profile desktop`，完成后重新打开应用。不同 profile 的图和会话相互独立。
 
 ![从项目知识分出购物车和收据两条分支，再用报告 Skill 汇总](./docs/grove.png)
 
 ## 快速上手
 
 1. **存一份知识快照。** 在已有会话点「知识树 → 保存当前会话知识」，选择一条回复或请 AI 提炼会话，编辑后保存。
-2. **并行处理两个模块。** 选中快照，点「新分支」，写下任务。预览后发送，再回到快照创建第二条分支。每条分支都可以打开自己的 DSH 会话。
-3. **复用一份报告模板。** 将两条回复分别保存为「成果」。导入 [示例 SKILL.md](./example/SKILL.md)，在一份成果上点「套用已有 Skill」，把另一份成果加入上游，发送即可得到 [这样的报告](./docs/example-report.md)。
+2. **并行处理两个模块。** 选中快照，点「新分支」，写下任务。点节点的对话图标或右侧「开启对话」，DSH 会新建会话并自动发出一次只读知识请求。接着直接在 DSH 提问，或要求执行节点任务。回到快照可创建第二条分支。
+3. **复用一份报告模板。** 将两条回复分别保存为「成果」。导入 [示例 SKILL.md](./example/SKILL.md)，在一份成果上点「套用已有 Skill」，把另一份成果加入上游，开启对话并要求按模板生成 [这样的报告](./docs/example-report.md)。
 
 画布连线表示上下文来源，可选择全文、仅引用摘要或暂停。快照会固定保存时的上游版本。登记过的文件发生变化时，受影响的分支会标记为「需复核」。工作分支共享工作区文件，Skill 导入导出只包含 `SKILL.md`。
 
@@ -43,6 +43,8 @@ dsh web
 - **批量提炼**：按标题、日期和轮次选择历史会话与子代理，预览真实用户消息、助手回复和可选工具摘要。Grove 在独立会话生成草稿，审核后一次性导入。源会话只读。
 - **整图交换**：导入 [28 节点示例](./example/grove-28.json) 试试。支持 JSON 和带分层目录的 Markdown，默认按 ID 合并，先显示差异。最近 30 次写入可在「历史与撤销」恢复。
 - **管理**：旧图可在「管理 → 补全分组和标签」逐条预览建议。支持筛选、多选、折叠子树和级联删除。检测到外部写入时可以载入最新或另存草稿。
+- **画布**：左上角箭头用于单选、框选和成组拖动，手形用于平移。右侧详情可收起或拖动分隔线调整宽度。
+- **长文本**：Agent 支持按字段分页查询、文件导入导出、批量 `patch`、内容警告和文字差异。详情栏可查看知识 token 估算和设置预算。
 
 DSH Agent 可以直接调用 `grove` 工具。试着说：「用 grove 只读节点摘要，列出本工作区除当前会话外的历史和子代理，按模块预览哪些节点需要补充，等我核对后再写入。」命令行和 Agent 共用同一套图校验与版本检查，均无需浏览器 Cookie。
 
