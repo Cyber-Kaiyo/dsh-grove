@@ -60,6 +60,7 @@ case "${1:-start}" in
     inside rm -- "/tmp/$backup_file"
     echo "已保存到 backups/$backup_file" ;;
   release)
+    diff -ru plugin/locale locale
     inside npm run build
     inside npm test
     version=$(inside node -p 'require("./package.json").version')

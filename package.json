@@ -1,6 +1,6 @@
 {
   "name": "dsh-grove",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Grove · 为 DeepSeek Harness 保存知识快照、分支对话与复用 Skill",
   "type": "module",
   "engines": {
@@ -12,7 +12,7 @@
   "files": [
     "plugin/dist",
     "plugin/icon.png",
-    "plugin/locale",
+    "locale",
     "plugin/cordis.patch.yml",
     "plugin/NOTICE.md",
     "LICENSE",
@@ -27,7 +27,7 @@
     "./client": "./plugin/dist/client.js",
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./plugin/cordis.patch.yml",
-    "./locale/*.json": "./plugin/locale/*.json",
+    "./locale/*.json": "./locale/*.json",
     "./plugin/cordis.patch.yml": "./plugin/cordis.patch.yml"
   },
   "dsh": {

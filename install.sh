@@ -6,7 +6,7 @@ profile=${GROVE_PROFILE:-web}
 for tool in node dsh pnpm; do
   command -v "$tool" >/dev/null || { echo "缺少 $tool，请先安装 Node 24.22.3+、DSH 和 pnpm。" >&2; exit 1; }
 done
-version=0.5.1
+version=0.5.2
 if [ "${1:-}" = '--online' ]; then
   repo=https://github.com/Cyber-Kaiyo/dsh-grove.git
   ref="refs/tags/v${version}"
