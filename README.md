@@ -9,24 +9,33 @@
 
 Grove 是一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件。让 AI 读一次项目，把确认过的知识存下来。下次可以从同一份快照分别讨论不同模块，最后接上已有的报告 Skill，汇总各分支的成果。
 
-## 在线安装
+## 安装与更新
 
-在 DSH 侧栏选择 **插件 → 添加插件 → 安装第三方插件**，将下面这行粘贴到「包名或地址」，点击 **安装**，然后选择 **立即启用**。
+推荐使用 DSH 的**自定义插件索引**：
+
+1. 在 **插件 → 实验性插件** 启用 **自定义插件索引**。
+2. 打开 **插件 → 发现 → 添加索引源**，填入以下地址。使用仓库地址时，索引文件路径和 Git 引用均留空。
 
 ```text
-git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.5.0
+https://github.com/Cyber-Kaiyo/dsh-grove
 ```
 
-也可以在命令行安装到 Web 配置。
+3. 在「发现」选择 **Grove · 知识树**，核对仓库来源并安装。以后读取或刷新索引时，DSH 会比较版本；点击 **更新** 并确认才会安装。
+
+也可以直接添加 [原始 JSON 索引](https://raw.githubusercontent.com/Cyber-Kaiyo/dsh-grove/main/index.json)。只需添加一种来源。GitHub Release 用于查看说明和下载离线包，DSH 不会自动订阅 GitHub。
+
+**从旧安装迁移**：用 `.tgz`、`link:`、分支或 `#v0.5.0` 等标签安装的副本可显示「有新版本」，但不支持直接 Git 更新。建议先[备份](docs/development.md)，在原 profile 中切换到索引提供的完整提交号安装。保留 `grove/` 数据目录和项目原路径，不要清除插件数据。
+
+从本仓库运行以下命令，也可固定到本版的完整提交号。后续仍需添加上述索引来发现新版。
 
 ```sh
-dsh plugin --profile web add 'git+https://github.com/Cyber-Kaiyo/dsh-grove.git#v0.5.0'
+./install.sh --online
 dsh web
 ```
 
 如果 Web 已经在运行，请重启该实例。打开侧栏的 **Grove · 知识树**，或进入已有会话顶部的 **知识树** 标签。插件包含编译产物，直接使用 DSH 已配置的模型、工具和子代理。
 
-已测试 DSH `0.4.0-alpha.1`（macOS ARM64 桌面端自带 CLI / Web）和 `0.3.0-rc.3`（Linux ARM64）。桌面版命令行安装时先完全退出应用，将上面的 `--profile web` 改成 `--profile desktop`，完成后重新打开应用。不同 profile 的图和会话相互独立。
+已测试 DSH `0.4.0-alpha.1`（macOS ARM64 桌面端自带 CLI / Web）和 `0.3.0-rc.3`（Linux ARM64）。桌面版命令行安装时先完全退出应用，运行 `GROVE_PROFILE=desktop ./install.sh --online`，完成后重新打开应用。不同 profile 的图和会话相互独立。
 
 ![从项目知识分出购物车和收据两条分支，再用报告 Skill 汇总](./docs/grove.png)
 
