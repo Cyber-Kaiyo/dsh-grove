@@ -35,6 +35,16 @@
       },
       "versions": [
         {
+          "version": "0.5.2",
+          "publishTimestamp": 1798299871,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Cyber-Kaiyo/dsh-grove",
+            "commit": "5757819ad484f5c1c47042a7ef3e8d29cbf06d31"
+          },
+          "engines": { "dsh": ">=0.3.0-rc.3 <0.4.0-0 || >=0.4.0-alpha.1 <0.5.0-0" }
+        },
+        {
           "version": "0.5.1",
           "publishTimestamp": 1798247072,
           "source": {
