@@ -1,0 +1,60 @@
+{
+  "format": 1,
+  "title": { "en": "Grove", "zh": "Grove" },
+  "description": {
+    "en": "Knowledge snapshots, branching conversations and Skills for DeepSeek Harness",
+    "zh": "为 DeepSeek Harness 保存知识快照、分支对话与复用 Skill"
+  },
+  "metadata": {
+    "categories": {
+      "knowledge": { "title": { "en": "Knowledge", "zh": "知识管理" } }
+    },
+    "labels": {
+      "knowledge-graph": { "title": { "en": "Knowledge graph", "zh": "知识图谱" } },
+      "agent-skills": { "title": { "en": "Agent Skills", "zh": "代理技能" } }
+    },
+    "sortKeys": {}
+  },
+  "plugins": [
+    {
+      "name": "dsh-grove",
+      "title": { "en": "Grove · Knowledge Tree", "zh": "Grove · 知识树" },
+      "description": {
+        "en": "Save a project understanding as snapshots, branch conversations from any node and reuse Skills.",
+        "zh": "把一次项目理解保存为快照，在 DeepSeek Harness 里从任意节点继续工作并复用 Skill。"
+      },
+      "icon": "https://raw.githubusercontent.com/Cyber-Kaiyo/dsh-grove/main/plugin/icon.png",
+      "author": "Cyber-Kaiyo",
+      "homepage": "https://github.com/Cyber-Kaiyo/dsh-grove#readme",
+      "repository": { "url": "https://github.com/Cyber-Kaiyo/dsh-grove" },
+      "metadata": {
+        "category": "knowledge",
+        "keywords": ["deepseek-harness", "dsh-plugin", "knowledge-graph", "agent-skills"],
+        "labels": ["knowledge-graph", "agent-skills"],
+        "sortKeys": {}
+      },
+      "versions": [
+        {
+          "version": "0.5.1",
+          "publishTimestamp": 1798247072,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Cyber-Kaiyo/dsh-grove",
+            "commit": "1be41ff37d3707968b7120dbc6eb0075bb317931"
+          },
+          "engines": { "dsh": ">=0.3.0-rc.3 <0.4.0-0 || >=0.4.0-alpha.1 <0.5.0-0" }
+        },
+        {
+          "version": "0.5.0",
+          "publishTimestamp": 1798219399,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Cyber-Kaiyo/dsh-grove",
+            "commit": "c55b682322777e187516336600509c8f75c71c48"
+          },
+          "engines": { "dsh": ">=0.3.0-rc.3 <0.4.0-0 || >=0.4.0-alpha.1 <0.5.0-0" }
+        }
+      ]
+    }
+  ]
+}
